@@ -7,6 +7,9 @@ const envSchema = z.object({
   // No defaults: connecting to the wrong database by accident is worse than not starting.
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   REDIS_URL: z.url({ protocol: /^rediss?$/ }),
+  // Signs access tokens (HS256). Anyone with this value can forge a login, so it must
+  // be long and random: 32+ characters, e.g. 48 random bytes in base64url.
+  JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),
 });
 
 export type Env = z.infer<typeof envSchema>;

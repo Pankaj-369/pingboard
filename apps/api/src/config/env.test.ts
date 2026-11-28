@@ -4,6 +4,7 @@ import { parseEnv } from './env.js';
 const required = {
   DATABASE_URL: 'postgres://user:pass@localhost:5432/db',
   REDIS_URL: 'redis://localhost:6379',
+  JWT_ACCESS_SECRET: 'x'.repeat(32),
 };
 
 describe('parseEnv', () => {
@@ -25,6 +26,12 @@ describe('parseEnv', () => {
 
     expect(parse).toThrow(/at DATABASE_URL/);
     expect(parse).toThrow(/at REDIS_URL/);
+  });
+
+  it('rejects a JWT secret shorter than 32 characters', () => {
+    expect(() => parseEnv({ ...required, JWT_ACCESS_SECRET: 'too-short' })).toThrow(
+      /at JWT_ACCESS_SECRET/,
+    );
   });
 
   it('rejects a URL with the wrong protocol', () => {

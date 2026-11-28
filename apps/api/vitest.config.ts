@@ -19,6 +19,8 @@ export default defineConfig({
       LOG_LEVEL: 'silent',
       DATABASE_URL: databaseUrl,
       REDIS_URL: redisUrl,
+      // Fixed, test-only signing key (not a secret: it only signs tokens in tests).
+      JWT_ACCESS_SECRET: 'test-only-jwt-secret-0123456789abcdef',
     },
   },
 });

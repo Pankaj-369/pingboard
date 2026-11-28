@@ -51,6 +51,35 @@ curl http://localhost:3000/readyz    # {"status":"ok","checks":{"database":"ok",
 Tests use a separate database (`DATABASE_URL_TEST`) and Redis db 1. They apply migrations
 automatically and empty the tables before each test file, so dev data is never touched.
 
+## API
+
+Errors always look like `{ "error": { "code": "...", "message": "..." } }`.
+
+### Auth
+
+| Endpoint                  | What it does                                                         |
+| ------------------------- | -------------------------------------------------------------------- |
+| `POST /api/auth/register` | Create user + organisation (you become owner). Returns access token. |
+| `POST /api/auth/login`    | Returns an access token and sets the refresh cookie.                 |
+| `POST /api/auth/refresh`  | Swaps the refresh cookie for a new one plus a new access token.      |
+| `POST /api/auth/logout`   | Revokes the refresh token and clears the cookie.                     |
+| `GET /api/auth/me`        | Current user and their organisations with roles.                     |
+
+Send the access token as `Authorization: Bearer <token>`. It lasts 15 minutes; the refresh
+token is an httpOnly cookie that lasts 7 days and can be used once. Login and register are
+limited to 10 attempts per IP per 15 minutes. `JWT_ACCESS_SECRET` (in `.env`) signs the
+access tokens. Generate a long random one for any real deployment.
+
+### Organisations
+
+| Endpoint                 | Who                 |
+| ------------------------ | ------------------- |
+| `GET /api/orgs/:orgId`   | Any member          |
+| `PATCH /api/orgs/:orgId` | Owner (rename only) |
+
+Non-members get `404` (the org's existence is not revealed); members without the required
+role get `403`.
+
 ## Repository layout
 
 ```

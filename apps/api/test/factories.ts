@@ -1,0 +1,48 @@
+// Small helpers that insert valid rows with sensible defaults, so a test only spells
+// out the fields it actually cares about: `await createMonitor({ orgId, intervalSeconds: 30 })`.
+import { randomUUID } from 'node:crypto';
+import { memberships, monitors, organizations, users } from '../src/db/schema.js';
+import { testDb } from './db.js';
+
+type NewUser = typeof users.$inferInsert;
+type NewOrganization = typeof organizations.$inferInsert;
+type NewMonitor = typeof monitors.$inferInsert;
+type NewMembership = typeof memberships.$inferInsert;
+
+/** Short random suffix so emails and slugs never collide between tests. */
+const unique = () => randomUUID().slice(0, 8);
+
+export async function createUser(overrides: Partial<NewUser> = {}) {
+  const [user] = await testDb
+    .insert(users)
+    .values({
+      email: `user-${unique()}@example.com`,
+      // Not a real bcrypt hash; password hashing arrives with the auth module.
+      passwordHash: 'not-a-real-hash',
+      name: 'Test User',
+      ...overrides,
+    })
+    .returning();
+  return user!;
+}
+
+export async function createOrganization(overrides: Partial<NewOrganization> = {}) {
+  const [org] = await testDb
+    .insert(organizations)
+    .values({ name: 'Test Org', slug: `test-org-${unique()}`, ...overrides })
+    .returning();
+  return org!;
+}
+
+export async function createMembership(values: NewMembership) {
+  const [membership] = await testDb.insert(memberships).values(values).returning();
+  return membership!;
+}
+
+export async function createMonitor(values: Partial<NewMonitor> & { orgId: string }) {
+  const [monitor] = await testDb
+    .insert(monitors)
+    .values({ name: 'Example', url: 'https://example.com', ...values })
+    .returning();
+  return monitor!;
+}

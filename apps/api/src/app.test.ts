@@ -1,9 +1,10 @@
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
+import { testDb, testRedis } from '../test/db.js';
 import type { ErrorBody } from '../test/types.js';
 import { buildApp } from './app.js';
 
-const app = buildApp();
+const app = buildApp({ db: testDb, redis: testRedis });
 
 describe('GET /healthz', () => {
   it('returns status ok', async () => {

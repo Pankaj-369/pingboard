@@ -19,26 +19,37 @@ Requirements: Node.js 22.12+ (see `.nvmrc`) and Docker.
 ```bash
 npm install                 # install all workspaces
 cp .env.example .env        # local config (git-ignored)
-docker compose up -d        # start Postgres and Redis
+docker compose up -d        # start Postgres and Redis (bound to 127.0.0.1)
+npm run db:migrate          # create the tables
 npm run dev                 # API on :3000, web on :5173
 ```
+
+If another Postgres already uses port 5432, set `POSTGRES_PORT=5433` in `.env` and change
+the port in `DATABASE_URL` and `DATABASE_URL_TEST` to match.
 
 Check the API is up:
 
 ```bash
-curl http://localhost:3000/healthz   # {"status":"ok"}
+curl http://localhost:3000/healthz   # {"status":"ok"}: the process is alive
+curl http://localhost:3000/readyz    # {"status":"ok","checks":{"database":"ok","redis":"ok"}}
 ```
 
 ## Scripts
 
-| Command             | What it does                              |
-| ------------------- | ----------------------------------------- |
-| `npm run dev`       | API and web app in watch mode             |
-| `npm test`          | All tests (Vitest)                        |
-| `npm run typecheck` | `tsc --noEmit` in every workspace         |
-| `npm run lint`      | ESLint across the repo                    |
-| `npm run format`    | Format with Prettier (`format:check` too) |
-| `npm run build`     | Production builds                         |
+| Command               | What it does                                    |
+| --------------------- | ----------------------------------------------- |
+| `npm run dev`         | API and web app in watch mode                   |
+| `npm test`            | All tests (needs `docker compose up -d`)        |
+| `npm run typecheck`   | `tsc --noEmit` in every workspace               |
+| `npm run lint`        | ESLint across the repo                          |
+| `npm run format`      | Format with Prettier (`format:check` too)       |
+| `npm run build`       | Production builds                               |
+| `npm run db:migrate`  | Apply pending migrations to `DATABASE_URL`      |
+| `npm run db:generate` | Create a migration after editing `db/schema.ts` |
+| `npm run db:studio`   | Browse the database in Drizzle Studio           |
+
+Tests use a separate database (`DATABASE_URL_TEST`) and Redis db 1. They apply migrations
+automatically and empty the tables before each test file, so dev data is never touched.
 
 ## Repository layout
 

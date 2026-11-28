@@ -1,13 +1,9 @@
 import { DrizzleQueryError } from 'drizzle-orm';
-import pg from 'pg';
 import { expect } from 'vitest';
+import { getPgError, PG_ERROR } from '../src/lib/db-errors.js';
 
-/** Postgres SQLSTATE codes the tests check for. */
-export const PG = {
-  UNIQUE_VIOLATION: '23505',
-  FOREIGN_KEY_VIOLATION: '23503',
-  CHECK_VIOLATION: '23514',
-} as const;
+/** Postgres SQLSTATE codes the tests check for (same table the app uses). */
+export const PG = PG_ERROR;
 
 /**
  * Asserts that a query fails with a given Postgres error, and optionally that the
@@ -24,8 +20,8 @@ export async function expectPgError(
   );
   expect(error, 'expected the query to fail').toBeInstanceOf(DrizzleQueryError);
 
-  const cause = (error as DrizzleQueryError).cause;
-  expect(cause).toBeInstanceOf(pg.DatabaseError);
-  expect((cause as pg.DatabaseError).code).toBe(code);
-  if (constraint) expect((cause as pg.DatabaseError).constraint).toBe(constraint);
+  const pgError = getPgError(error);
+  expect(pgError, 'expected a Postgres error').toBeDefined();
+  expect(pgError?.code).toBe(code);
+  if (constraint) expect(pgError?.constraint).toBe(constraint);
 }

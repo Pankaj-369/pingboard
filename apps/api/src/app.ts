@@ -1,8 +1,12 @@
+import cookieParser from 'cookie-parser';
 import express from 'express';
 import type { Redis } from 'ioredis';
+import { AUTH_RATE_LIMIT } from './config/constants.js';
 import type { Database } from './db/client.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
+import type { RateLimitOptions } from './middleware/rate-limit.js';
 import { requestLogger } from './middleware/request-logger.js';
+import { authRouter } from './modules/auth/routes.js';
 import { healthRouter } from './modules/health/routes.js';
 
 /** Connections the app needs. Passed in, so tests can supply their own. */
@@ -11,18 +15,25 @@ export interface AppDeps {
   redis: Redis;
 }
 
+/** Settings tests may override, e.g. a tiny rate limit to test the 429 path. */
+export interface AppOptions {
+  authRateLimit?: RateLimitOptions;
+}
+
 /**
  * Builds the Express app without starting a server, so tests can pass it
  * straight to supertest and server.ts decides how to listen.
  */
-export function buildApp(deps: AppDeps): express.Express {
+export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Express {
   const app = express();
 
   app.disable('x-powered-by');
   app.use(requestLogger);
   app.use(express.json({ limit: '100kb' }));
+  app.use(cookieParser());
 
   app.use(healthRouter(deps));
+  app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

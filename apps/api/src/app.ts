@@ -8,6 +8,7 @@ import type { RateLimitOptions } from './middleware/rate-limit.js';
 import { requestLogger } from './middleware/request-logger.js';
 import { authRouter } from './modules/auth/routes.js';
 import { healthRouter } from './modules/health/routes.js';
+import { orgsRouter } from './modules/orgs/routes.js';
 
 /** Connections the app needs. Passed in, so tests can supply their own. */
 export interface AppDeps {
@@ -34,6 +35,7 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
 
   app.use(healthRouter(deps));
   app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
+  app.use('/api/orgs', orgsRouter(deps));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

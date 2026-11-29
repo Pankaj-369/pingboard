@@ -204,10 +204,34 @@ Both processes shut down gracefully on `SIGTERM`/`SIGINT`. The API stops accepti
 and the worker waits for the checks and alerts in progress (up to 35 s). Then both close the
 queues, Redis and the database pool.
 
+## Web app
+
+Open <http://localhost:5173> after `npm run dev`, create an account and you land on the
+dashboard. In development Vite forwards `/api` to the API on `:3000`, so the browser sees one
+origin: no CORS, and the refresh cookie works as is.
+
+React 19, React Router 8 (declarative routes), TanStack Query for server data and Tailwind
+CSS v4 (theme colours in `src/index.css`, no config file). Web tests (Vitest + Testing
+Library, `npm test -w apps/web`) render the whole app against a fake API.
+
+**How sign-in stays alive.** The access token (15 min) is kept only in memory, never in
+`localStorage`. The refresh token is an `httpOnly` cookie the page can't read. The API
+client (`src/lib/api-client.ts`):
+
+1. sends every request with the access token
+2. on `401` calls `POST /api/auth/refresh`; the cookie goes along automatically and the
+   response has a new access token (the refresh token rotates at the same time)
+3. retries the original request once; if the refresh failed, the user is sent to login
+
+A page reload loses the in-memory token, so the app calls refresh once on start to restore
+the session. Refreshes are single-flight: requests that hit `401` together share one
+refresh, because sending the same one-time refresh token twice would look like theft and
+log the user out everywhere.
+
 ## Repository layout
 
 ```
 apps/api   Express API (app.ts builds the app, server.ts listens) and check worker (worker.ts)
-apps/web   React frontend
+apps/web   React frontend (Vite, React Router, TanStack Query, Tailwind)
 docs/      Build plan and design notes
 ```

@@ -17,3 +17,16 @@ export const BCRYPT_COST = env.NODE_ENV === 'test' ? 4 : 12;
 
 /** Login/register attempts allowed per IP per window. */
 export const AUTH_RATE_LIMIT = { limit: 10, windowMs: 15 * 60 * 1000 };
+
+/** Checks one worker process runs at the same time. They mostly wait on the network. */
+export const WORKER_CONCURRENCY = 10;
+
+/** API shutdown limit: in-flight requests are short. */
+export const API_SHUTDOWN_TIMEOUT_MS = 10_000;
+
+/**
+ * Worker shutdown limit: longer than the slowest possible check (30 s timeout) so
+ * in-progress checks can finish and be stored. A check cut off anyway is picked up
+ * again by BullMQ as a "stalled" job.
+ */
+export const WORKER_SHUTDOWN_TIMEOUT_MS = 35_000;

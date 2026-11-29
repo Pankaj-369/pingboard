@@ -1,12 +1,17 @@
 import { Redis } from 'ioredis';
 import request from 'supertest';
 import { afterAll, describe, expect, it } from 'vitest';
-import { testDb, testRedis, testScheduler } from '../../../test/db.js';
+import { testDb, testRedis, testScheduler, testNotifier } from '../../../test/db.js';
 import { buildApp } from '../../app.js';
 
 describe('GET /readyz', () => {
   it('returns 200 when Postgres and Redis are reachable', async () => {
-    const app = buildApp({ db: testDb, redis: testRedis, scheduler: testScheduler });
+    const app = buildApp({
+      db: testDb,
+      redis: testRedis,
+      scheduler: testScheduler,
+      notifier: testNotifier,
+    });
 
     const res = await request(app).get('/readyz');
 
@@ -26,7 +31,12 @@ describe('GET /readyz', () => {
     afterAll(() => deadRedis.disconnect());
 
     it('returns 503 and names the failing dependency', async () => {
-      const app = buildApp({ db: testDb, redis: deadRedis, scheduler: testScheduler });
+      const app = buildApp({
+        db: testDb,
+        redis: deadRedis,
+        scheduler: testScheduler,
+        notifier: testNotifier,
+      });
 
       const res = await request(app).get('/readyz');
 

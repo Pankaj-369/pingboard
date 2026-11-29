@@ -1,0 +1,152 @@
+import { and, asc, eq } from 'drizzle-orm';
+import type { Database } from '../../db/client.js';
+import { alertChannels, type AlertChannelConfig } from '../../db/schema.js';
+import { AppError } from '../../lib/errors.js';
+import { assertSafeUrl, type UrlSafetyOptions } from '../../lib/url-safety.js';
+import { generateWebhookSecret } from '../../lib/webhook-signature.js';
+import { buildTestNotification } from './notification.js';
+import type { Notifier } from './notifier.js';
+import type { CreateAlertChannelInput, UpdateAlertChannelInput } from './schemas.js';
+
+export type AlertChannel = typeof alertChannels.$inferSelect;
+
+/**
+ * A channel as the API returns it. The webhook secret is never included (it's shown
+ * once, when the channel is created), and the webhook URL is cut down to its origin:
+ * Slack and Discord webhook URLs are themselves secrets (anyone holding one can post).
+ */
+export type PublicAlertChannel = Omit<AlertChannel, 'config'> & {
+  config: { url: string } | { to: string };
+};
+
+export function maskWebhookUrl(url: string): string {
+  return `${new URL(url).origin}/…`;
+}
+
+export function toPublicChannel(channel: AlertChannel): PublicAlertChannel {
+  const { config } = channel;
+  return {
+    ...channel,
+    config: 'url' in config ? { url: maskWebhookUrl(config.url) } : { to: config.to },
+  };
+}
+
+// Tenant isolation, as for monitors: every query filters on the channel id AND the org id.
+const inOrg = (orgId: string, channelId: string) =>
+  and(eq(alertChannels.id, channelId), eq(alertChannels.orgId, orgId));
+
+const channelNotFound = () => new AppError(404, 'NOT_FOUND', 'Alert channel not found');
+
+export async function listChannels(db: Database, orgId: string): Promise<AlertChannel[]> {
+  return db
+    .select()
+    .from(alertChannels)
+    .where(eq(alertChannels.orgId, orgId))
+    .orderBy(asc(alertChannels.createdAt), asc(alertChannels.id));
+}
+
+export async function getChannel(
+  db: Database,
+  orgId: string,
+  channelId: string,
+): Promise<AlertChannel> {
+  const [channel] = await db.select().from(alertChannels).where(inOrg(orgId, channelId));
+  if (!channel) throw channelNotFound();
+  return channel;
+}
+
+export interface ChannelWriteDeps {
+  db: Database;
+  urlSafety: UrlSafetyOptions;
+}
+
+/** Creates a channel. For a webhook, also returns its new signing secret (only time it's shown). */
+export async function createChannel(
+  { db, urlSafety }: ChannelWriteDeps,
+  orgId: string,
+  input: CreateAlertChannelInput,
+): Promise<{ channel: AlertChannel; secret?: string }> {
+  let config: AlertChannelConfig;
+  let secret: string | undefined;
+  if (input.type === 'webhook') {
+    // The worker will POST to this URL, so it gets the same SSRF guard as monitor URLs.
+    await assertSafeUrl(input.url, urlSafety);
+    secret = generateWebhookSecret();
+    config = { url: input.url, secret };
+  } else {
+    config = { to: input.to };
+  }
+
+  const [channel] = await db
+    .insert(alertChannels)
+    .values({ orgId, type: input.type, name: input.name, enabled: input.enabled, config })
+    .returning();
+  return { channel: channel!, ...(secret && { secret }) };
+}
+
+export async function updateChannel(
+  { db, urlSafety }: ChannelWriteDeps,
+  orgId: string,
+  channelId: string,
+  patch: UpdateAlertChannelInput,
+): Promise<AlertChannel> {
+  const existing = await getChannel(db, orgId, channelId);
+  const { config } = existing;
+
+  let nextConfig: AlertChannelConfig = config;
+  if ('url' in config) {
+    if (patch.to !== undefined) throw wrongField('to', 'email');
+    if (patch.url !== undefined && patch.url !== config.url) {
+      await assertSafeUrl(patch.url, urlSafety);
+      // Same secret: the receiver keeps verifying with the value it already has.
+      nextConfig = { ...config, url: patch.url };
+    }
+  } else {
+    if (patch.url !== undefined) throw wrongField('url', 'webhook');
+    if (patch.to !== undefined) nextConfig = { to: patch.to };
+  }
+
+  const [channel] = await db
+    .update(alertChannels)
+    .set({
+      ...(patch.name !== undefined && { name: patch.name }),
+      ...(patch.enabled !== undefined && { enabled: patch.enabled }),
+      config: nextConfig,
+    })
+    .where(inOrg(orgId, channelId))
+    .returning();
+  // Deleted between the read and the write.
+  if (!channel) throw channelNotFound();
+  return channel;
+}
+
+const wrongField = (field: string, type: string) =>
+  new AppError(400, 'INVALID_FIELD', `\`${field}\` only applies to ${type} channels`);
+
+export async function deleteChannel(db: Database, orgId: string, channelId: string): Promise<void> {
+  const deleted = await db
+    .delete(alertChannels)
+    .where(inOrg(orgId, channelId))
+    .returning({ id: alertChannels.id });
+  if (deleted.length === 0) throw channelNotFound();
+}
+
+/**
+ * Sends a test notification right away (not through the queue), so the user sees at
+ * once whether the channel works. Works on disabled channels too: testing before
+ * enabling is the point. Nothing is stored.
+ */
+export async function sendTestNotification(
+  { db, notifier }: { db: Database; notifier: Notifier },
+  orgId: string,
+  channelId: string,
+): Promise<void> {
+  const channel = await getChannel(db, orgId, channelId);
+  try {
+    await notifier.send(channel, buildTestNotification(channel.name));
+  } catch (error) {
+    // 502: our server is fine; the channel's receiver refused or couldn't be reached.
+    const message = error instanceof Error ? error.message : 'Delivery failed';
+    throw new AppError(502, 'DELIVERY_FAILED', message);
+  }
+}

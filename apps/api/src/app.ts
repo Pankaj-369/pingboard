@@ -10,6 +10,7 @@ import type { RateLimitOptions } from './middleware/rate-limit.js';
 import { requestLogger } from './middleware/request-logger.js';
 import { authRouter } from './modules/auth/routes.js';
 import { healthRouter } from './modules/health/routes.js';
+import { incidentsRouter } from './modules/incidents/routes.js';
 import { monitorsRouter } from './modules/monitors/routes.js';
 import { orgsRouter } from './modules/orgs/routes.js';
 import type { MonitorScheduler } from './worker/scheduler.js';
@@ -43,6 +44,8 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
 
   app.use(healthRouter(deps));
   app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
+  // Before the monitors router, which would otherwise see /monitors/:id/incidents first.
+  app.use('/api/orgs/:orgId', incidentsRouter(deps));
   app.use(
     '/api/orgs/:orgId/monitors',
     monitorsRouter(deps, {

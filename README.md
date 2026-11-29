@@ -21,7 +21,7 @@ npm install                 # install all workspaces
 cp .env.example .env        # local config (git-ignored)
 docker compose up -d        # start Postgres and Redis (bound to 127.0.0.1)
 npm run db:migrate          # create the tables
-npm run dev                 # API on :3000, web on :5173
+npm run dev                 # API on :3000, check worker, web on :5173
 ```
 
 If another Postgres already uses port 5432, set `POSTGRES_PORT=5433` in `.env` and change
@@ -38,7 +38,7 @@ curl http://localhost:3000/readyz    # {"status":"ok","checks":{"database":"ok",
 
 | Command               | What it does                                    |
 | --------------------- | ----------------------------------------------- |
-| `npm run dev`         | API and web app in watch mode                   |
+| `npm run dev`         | API, check worker and web app in watch mode     |
 | `npm test`            | All tests (needs `docker compose up -d`)        |
 | `npm run typecheck`   | `tsc --noEmit` in every workspace               |
 | `npm run lint`        | ESLint across the repo                          |
@@ -105,10 +105,33 @@ and link-local targets (e.g. `localhost`, `10.x`, `169.254.169.254`) are refused
 `400 UNSAFE_URL`. To monitor local services during development, set
 `ALLOW_PRIVATE_TARGETS=true` in `.env` (refused when `NODE_ENV=production`).
 
+## How checks run
+
+The API and the worker are two processes built from the same code (`server.ts` and
+`worker.ts`), so slow target sites never slow down API requests.
+
+1. Creating, resuming or changing a monitor's interval upserts a **BullMQ job scheduler**
+   keyed by the monitor id (`every` = the interval). Pausing or deleting removes it. The
+   first check runs right away.
+2. The worker (`npm run dev:worker -w apps/api`, or `start:worker` after a build) takes jobs
+   from the `checks` queue, 10 at a time. For each one it loads the monitor from the
+   database, makes the HTTP request (timeout via `AbortController`, redirects followed) and
+   stores a row in `checks` plus `last_checked_at` in one transaction.
+3. Failures are stored with a readable error such as `Timed out after 10000 ms`,
+   `DNS lookup failed: host not found`, `Connection refused` or `TLS error: ...`.
+4. On startup the worker rebuilds every scheduler from the database, which is the source of
+   truth, so Redis can be wiped or out of date without losing monitors.
+
+Both processes shut down gracefully on `SIGTERM`/`SIGINT`. The API stops accepting requests,
+and the worker waits for the checks in progress (up to 35 s). Then both close the queue,
+Redis and the database pool.
+
+Incidents (marking a monitor up or down) arrive in the next part of the build.
+
 ## Repository layout
 
 ```
-apps/api   Express API (app.ts builds the app, server.ts listens)
+apps/api   Express API (app.ts builds the app, server.ts listens) and check worker (worker.ts)
 apps/web   React frontend
 docs/      Build plan and design notes
 ```

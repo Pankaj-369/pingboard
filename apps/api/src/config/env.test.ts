@@ -15,7 +15,30 @@ describe('parseEnv', () => {
       PORT: 3000,
       LOG_LEVEL: 'info',
       ALLOW_PRIVATE_TARGETS: false,
+      SMTP_HOST: undefined,
+      SMTP_PORT: 587,
+      SMTP_SECURE: false,
+      SMTP_USER: undefined,
+      SMTP_PASS: undefined,
+      SMTP_FROM: 'Pingboard <alerts@pingboard.local>',
     });
+  });
+
+  it('treats blank SMTP settings (e.g. `SMTP_HOST=` in .env) as not set', () => {
+    const env = parseEnv({ ...required, SMTP_HOST: '', SMTP_USER: '  ', SMTP_PASS: '' });
+
+    expect(env).toMatchObject({ SMTP_HOST: undefined, SMTP_USER: undefined, SMTP_PASS: undefined });
+  });
+
+  it('reads the SMTP settings', () => {
+    const env = parseEnv({
+      ...required,
+      SMTP_HOST: 'smtp.example.com',
+      SMTP_PORT: '465',
+      SMTP_SECURE: 'true',
+    });
+
+    expect(env).toMatchObject({ SMTP_HOST: 'smtp.example.com', SMTP_PORT: 465, SMTP_SECURE: true });
   });
 
   it('coerces PORT from a string', () => {

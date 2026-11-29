@@ -37,6 +37,7 @@
     "express-rate-limit": "^8.7.5",
     "ioredis": "~6.0.0",
     "jose": "^6.2.18",
+    "nodemailer": "^10.6.1",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",

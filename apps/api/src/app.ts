@@ -2,12 +2,15 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import type { Redis } from 'ioredis';
 import { AUTH_RATE_LIMIT } from './config/constants.js';
+import { env } from './config/env.js';
 import type { Database } from './db/client.js';
+import type { HostResolver } from './lib/url-safety.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import type { RateLimitOptions } from './middleware/rate-limit.js';
 import { requestLogger } from './middleware/request-logger.js';
 import { authRouter } from './modules/auth/routes.js';
 import { healthRouter } from './modules/health/routes.js';
+import { monitorsRouter } from './modules/monitors/routes.js';
 import { orgsRouter } from './modules/orgs/routes.js';
 
 /** Connections the app needs. Passed in, so tests can supply their own. */
@@ -19,6 +22,8 @@ export interface AppDeps {
 /** Settings tests may override, e.g. a tiny rate limit to test the 429 path. */
 export interface AppOptions {
   authRateLimit?: RateLimitOptions;
+  /** DNS lookup for the SSRF guard. Tests pass a fake one so they never use real DNS. */
+  resolveHost?: HostResolver;
 }
 
 /**
@@ -35,6 +40,13 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
 
   app.use(healthRouter(deps));
   app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
+  app.use(
+    '/api/orgs/:orgId/monitors',
+    monitorsRouter(deps, {
+      allowPrivate: env.ALLOW_PRIVATE_TARGETS,
+      ...(options.resolveHost && { resolve: options.resolveHost }),
+    }),
+  );
   app.use('/api/orgs', orgsRouter(deps));
 
   app.use(notFoundHandler);

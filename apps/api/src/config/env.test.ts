@@ -14,6 +14,7 @@ describe('parseEnv', () => {
       NODE_ENV: 'development',
       PORT: 3000,
       LOG_LEVEL: 'info',
+      ALLOW_PRIVATE_TARGETS: false,
     });
   });
 
@@ -46,5 +47,17 @@ describe('parseEnv', () => {
     expect(parse).toThrow(/Invalid environment variables/);
     expect(parse).toThrow(/at PORT/);
     expect(parse).toThrow(/at NODE_ENV/);
+  });
+
+  it('parses ALLOW_PRIVATE_TARGETS as a boolean', () => {
+    expect(parseEnv({ ...required, ALLOW_PRIVATE_TARGETS: 'true' }).ALLOW_PRIVATE_TARGETS).toBe(
+      true,
+    );
+  });
+
+  it('refuses ALLOW_PRIVATE_TARGETS=true in production', () => {
+    expect(() =>
+      parseEnv({ ...required, NODE_ENV: 'production', ALLOW_PRIVATE_TARGETS: 'true' }),
+    ).toThrow(/at ALLOW_PRIVATE_TARGETS/);
   });
 });

@@ -1,16 +1,26 @@
 import { z } from 'zod';
 
-const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-  // No defaults: connecting to the wrong database by accident is worse than not starting.
-  DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
-  REDIS_URL: z.url({ protocol: /^rediss?$/ }),
-  // Signs access tokens (HS256). Anyone with this value can forge a login, so it must
-  // be long and random: 32+ characters, e.g. 48 random bytes in base64url.
-  JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),
-});
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .default('info'),
+    // No defaults: connecting to the wrong database by accident is worse than not starting.
+    DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
+    REDIS_URL: z.url({ protocol: /^rediss?$/ }),
+    // Signs access tokens (HS256). Anyone with this value can forge a login, so it must
+    // be long and random: 32+ characters, e.g. 48 random bytes in base64url.
+    JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),
+    // Lets monitors target private/loopback addresses (e.g. a service on localhost).
+    // Development only: in production it would let users probe our internal network.
+    ALLOW_PRIVATE_TARGETS: z.stringbool().default(false),
+  })
+  .refine((env) => !(env.NODE_ENV === 'production' && env.ALLOW_PRIVATE_TARGETS), {
+    message: 'must not be true in production',
+    path: ['ALLOW_PRIVATE_TARGETS'],
+  });
 
 export type Env = z.infer<typeof envSchema>;
 

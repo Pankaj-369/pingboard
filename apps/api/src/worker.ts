@@ -1,15 +1,29 @@
-// Worker entrypoint: runs the monitor checks. Same codebase as the API, separate process,
-// so slow or failing target sites can never slow down API requests.
+// Worker entrypoint: runs the monitor checks and sends the alerts. Same codebase as the
+// API, separate process, so slow or failing target sites can never slow down API requests.
 import { Worker } from 'bullmq';
-import { WORKER_CONCURRENCY, WORKER_SHUTDOWN_TIMEOUT_MS } from './config/constants.js';
+import {
+  ALERT_WORKER_CONCURRENCY,
+  WORKER_CONCURRENCY,
+  WORKER_SHUTDOWN_TIMEOUT_MS,
+} from './config/constants.js';
 import { env } from './config/env.js';
 import { createDatabase } from './db/client.js';
 import { logger } from './lib/logger.js';
 import { createOrgEventPublisher } from './lib/org-events.js';
 import { createRedis } from './lib/redis.js';
 import { registerShutdown } from './lib/shutdown.js';
+import { createAlertEnqueuer, requeuePendingDeliveries } from './modules/alerts/deliveries.js';
+import { createMailer, createNotifier } from './modules/alerts/notifier.js';
+import { processAlert, type AlertOutcome } from './worker/alert-processor.js';
 import { processCheck, type CheckOutcome } from './worker/check-processor.js';
-import { CHECKS_QUEUE, createChecksQueue, type CheckJobData } from './worker/queues.js';
+import {
+  ALERTS_QUEUE,
+  CHECKS_QUEUE,
+  createAlertsQueue,
+  createChecksQueue,
+  type AlertJobData,
+  type CheckJobData,
+} from './worker/queues.js';
 import { createMonitorScheduler } from './worker/scheduler.js';
 
 const log = logger.child({ process: 'worker' });
@@ -25,10 +39,13 @@ const scheduler = createMonitorScheduler(checksQueue);
 // and holding up checks that are already stored.
 const publisherRedis = createRedis(env.REDIS_URL);
 const events = createOrgEventPublisher(publisherRedis, log);
+const alertsQueue = createAlertsQueue(redis);
+const alerts = createAlertEnqueuer(alertsQueue, log);
+const notifier = createNotifier({ mailer: createMailer(env, log), from: env.SMTP_FROM });
 
 const worker = new Worker<CheckJobData, CheckOutcome>(
   CHECKS_QUEUE,
-  (job) => processCheck({ db, events }, job.data),
+  (job) => processCheck({ db, events, alerts }, job.data),
   // Checks mostly wait on the network, so one process can run many at once.
   { connection: redis, concurrency: WORKER_CONCURRENCY },
 );
@@ -57,11 +74,38 @@ worker.on('error', (error) => {
   log.error({ err: error }, 'Worker error');
 });
 
+const alertWorker = new Worker<AlertJobData, AlertOutcome>(
+  ALERTS_QUEUE,
+  // attemptsMade counts the failed attempts so far, so this attempt is attemptsMade + 1.
+  (job) =>
+    processAlert({ db, notifier }, job.data, {
+      number: job.attemptsMade + 1,
+      max: job.opts.attempts ?? 1,
+    }),
+  { connection: redis, concurrency: ALERT_WORKER_CONCURRENCY },
+);
+
+alertWorker.on('completed', (_job, outcome) => {
+  log.info(outcome, outcome.status === 'sent' ? 'Alert sent' : 'Alert skipped');
+});
+// A failed attempt: the receiver refused or was unreachable. BullMQ retries with backoff
+// until the attempts run out. The error never contains the webhook URL.
+alertWorker.on('failed', (job, error) => {
+  log.warn(
+    { deliveryId: job?.data.deliveryId, attempt: job?.attemptsMade, err: error.message },
+    'Alert attempt failed',
+  );
+});
+alertWorker.on('error', (error) => {
+  log.error({ err: error }, 'Alert worker error');
+});
+
 registerShutdown(
   [
-    // Stops taking jobs and waits for the checks in progress to finish.
-    { name: 'worker', run: () => worker.close() },
-    { name: 'queue', run: () => checksQueue.close() },
+    // Stop taking jobs and wait for the checks and alerts in progress, both at once so
+    // the slowest check (30 s) and the slowest webhook (10 s) don't add up.
+    { name: 'workers', run: () => Promise.all([worker.close(), alertWorker.close()]) },
+    { name: 'queues', run: () => Promise.all([checksQueue.close(), alertsQueue.close()]) },
     { name: 'redis', run: () => redis.quit() },
     { name: 'publisher redis', run: () => publisherRedis.quit() },
     { name: 'database', run: () => pool.end() },
@@ -71,10 +115,15 @@ registerShutdown(
 );
 
 // Redis may have drifted from the database (e.g. Redis was down during an API write, or
-// its data was lost), so rebuild every monitor's scheduler from the database on startup.
+// its data was lost), so rebuild every monitor's scheduler from the database on startup,
+// and queue any alert delivery that is still pending.
 try {
   const summary = await scheduler.syncAll(db);
-  log.info({ ...summary, concurrency: WORKER_CONCURRENCY }, 'Worker started, schedulers synced');
+  const pendingAlerts = await requeuePendingDeliveries(db, alerts);
+  log.info(
+    { ...summary, pendingAlerts, concurrency: WORKER_CONCURRENCY },
+    'Worker started, schedulers synced',
+  );
 } catch (error) {
   log.fatal({ err: error }, 'Could not sync job schedulers on startup');
   process.exit(1);

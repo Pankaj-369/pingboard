@@ -3,23 +3,43 @@
 //   /slow/<ms>       responds 200 after <ms> milliseconds
 //   /redirect        301 to /status/200
 //   /redirect-loop   301 to itself (forever)
-import { createServer, type IncomingMessage } from 'node:http';
+import {
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export interface TestServer {
   /** e.g. "http://127.0.0.1:54321" */
   url: string;
   /** Every request received, oldest first. */
-  requests: { method: string; path: string; userAgent: string | undefined }[];
+  requests: {
+    method: string;
+    path: string;
+    userAgent: string | undefined;
+    headers: IncomingHttpHeaders;
+    /** The raw body, e.g. a webhook's JSON. */
+    body: string;
+  }[];
   close(): Promise<void>;
 }
 
 export async function startTestServer(): Promise<TestServer> {
   const requests: TestServer['requests'] = [];
 
-  const server = createServer((req: IncomingMessage, res) => {
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = req.url ?? '/';
-    requests.push({ method: req.method ?? '', path, userAgent: req.headers['user-agent'] });
+    let body = '';
+    for await (const chunk of req) body += String(chunk);
+    requests.push({
+      method: req.method ?? '',
+      path,
+      userAgent: req.headers['user-agent'],
+      headers: req.headers,
+      body,
+    });
 
     const status = /^\/status\/(\d{3})$/.exec(path);
     const slow = /^\/slow\/(\d+)$/.exec(path);
@@ -36,7 +56,9 @@ export async function startTestServer(): Promise<TestServer> {
     } else {
       res.writeHead(404).end();
     }
-  });
+  }
+
+  const server = createServer((req, res) => void handle(req, res));
 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;

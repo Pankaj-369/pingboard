@@ -80,7 +80,7 @@ describe('executeCheck against a local server', () => {
   it('sends the configured method and a Pingboard user agent', async () => {
     await executeCheck(target('/status/204', { method: 'HEAD' }));
 
-    expect(server.requests.at(-1)).toEqual({
+    expect(server.requests.at(-1)).toMatchObject({
       method: 'HEAD',
       path: '/status/204',
       userAgent: expect.stringMatching(/^Pingboard\//) as unknown,

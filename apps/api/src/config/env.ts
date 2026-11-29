@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+/** An optional setting where a blank line in .env (`SMTP_HOST=`) means "not set". */
+const optionalText = z
+  .string()
+  .optional()
+  .transform((value) => value?.trim() || undefined);
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -16,6 +22,14 @@ const envSchema = z
     // Lets monitors target private/loopback addresses (e.g. a service on localhost).
     // Development only: in production it would let users probe our internal network.
     ALLOW_PRIVATE_TARGETS: z.stringbool().default(false),
+    // Email alerts. Without SMTP_HOST, emails are written to the log instead of sent.
+    SMTP_HOST: optionalText,
+    SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+    // true = TLS from the first byte (usually port 465); false = STARTTLS upgrade (587).
+    SMTP_SECURE: z.stringbool().default(false),
+    SMTP_USER: optionalText,
+    SMTP_PASS: optionalText,
+    SMTP_FROM: z.string().min(3).default('Pingboard <alerts@pingboard.local>'),
   })
   .refine((env) => !(env.NODE_ENV === 'production' && env.ALLOW_PRIVATE_TARGETS), {
     message: 'must not be true in production',

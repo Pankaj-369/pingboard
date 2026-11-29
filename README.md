@@ -120,6 +120,52 @@ Query: `status=open|resolved` (default both), `limit` (1–100, default 50). Eac
 `id`, `monitorId`, `monitorName`, `startedAt`, `resolvedAt` (`null` while open) and `cause`
 (the error of the check that opened it).
 
+### Alert channels
+
+All under `/api/orgs/:orgId/alert-channels`. Any member can read; admins and owners can write.
+
+| Endpoint                | What it does                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `GET /`                 | List the org's channels                                                             |
+| `POST /`                | Create a channel: `{ type: "webhook", name, url }` or `{ type: "email", name, to }` |
+| `GET /:channelId`       | Get one channel                                                                     |
+| `PATCH /:channelId`     | Change `name`, `enabled`, and `url` (webhook) or `to` (email)                       |
+| `DELETE /:channelId`    | Delete a channel                                                                    |
+| `POST /:channelId/test` | Send a test notification now; `502 DELIVERY_FAILED` if it fails                     |
+
+Creating a webhook channel returns its signing `secret` once. It is never shown again, and
+webhook URLs are shown only as their origin (`https://hooks.slack.com/…`), because Slack and
+Discord webhook URLs are credentials themselves. Webhook URLs get the same SSRF guard as
+monitor URLs.
+
+**Webhooks** are `POST`ed as JSON:
+
+```json
+{
+  "event": "incident.opened",
+  "text": "🔴 Shop is DOWN: Connection refused (https://shop.example)",
+  "content": "🔴 Shop is DOWN: Connection refused (https://shop.example)",
+  "monitor": { "id": "…", "name": "Shop", "url": "https://shop.example" },
+  "incident": { "id": "…", "startedAt": "…", "resolvedAt": null, "cause": "Connection refused" },
+  "sentAt": "2026-01-01T12:00:00.000Z"
+}
+```
+
+`text` makes it a valid Slack message and `content` a valid Discord message, so a Slack or
+Discord webhook URL works as is. Every request is signed:
+
+```
+X-Pingboard-Timestamp: 1767268800
+X-Pingboard-Signature: sha256=<hex HMAC-SHA256(secret, "<timestamp>.<raw body>")>
+```
+
+To verify, recompute the HMAC over the raw body, compare in constant time and reject
+timestamps older than 5 minutes (`verifyWebhookSignature` in
+`apps/api/src/lib/webhook-signature.ts` does exactly this). Redirects are not followed.
+
+**Email** goes through SMTP (`SMTP_*` in `.env`). Without `SMTP_HOST`, emails are written to
+the worker log instead, which is handy in development.
+
 ## How checks run
 
 The API and the worker are two processes built from the same code (`server.ts` and
@@ -141,12 +187,22 @@ The API and the worker are two processes built from the same code (`server.ts` a
 5. After the commit it publishes a `check` event (and `incident.opened` /
    `incident.resolved` when they happen) as JSON on the Redis channel `org:<orgId>`, for the
    live dashboard.
-6. On startup the worker rebuilds every scheduler from the database, which is the source of
-   truth, so Redis can be wiped or out of date without losing monitors.
+6. When an incident opens or resolves, the same transaction inserts one `alert_deliveries`
+   row per enabled channel. Each row has an idempotency key
+   (`<incidentId>_<event>_<channelId>`) with a unique index, so the same alert can never be
+   recorded twice. After the commit each delivery is queued on the `alerts` queue with that
+   key as its job id, so it can't be queued twice either.
+7. The alerts worker sends the webhook or email and records the result (`sent`, attempts,
+   last error). A failure is retried up to 5 attempts in total with exponential backoff
+   (30 s, 1 min, 2 min, 4 min), then the delivery is marked `failed`. Delivery is
+   at-least-once: if the worker dies right after a send, the alert may be sent again.
+8. On startup the worker rebuilds every scheduler from the database, which is the source of
+   truth, so Redis can be wiped or out of date without losing monitors. It also re-queues
+   every delivery still `pending`.
 
 Both processes shut down gracefully on `SIGTERM`/`SIGINT`. The API stops accepting requests,
-and the worker waits for the checks in progress (up to 35 s). Then both close the queue,
-Redis and the database pool.
+and the worker waits for the checks and alerts in progress (up to 35 s). Then both close the
+queues, Redis and the database pool.
 
 ## Repository layout
 

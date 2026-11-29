@@ -75,7 +75,8 @@ describe('checkUrlSafety', () => {
   ])('rejects %s', async (url) => {
     const result = await checkUrlSafety(url, { allowPrivate: false, resolve });
 
-    expect(result).toEqual({ safe: false, reason: expect.stringMatching(/private/) });
+    expect(result.safe).toBe(false);
+    expect(!result.safe && result.reason).toMatch(/private/);
   });
 
   it('checks IP literals directly without a DNS lookup', async () => {
@@ -91,7 +92,8 @@ describe('checkUrlSafety', () => {
     async (url) => {
       const result = await checkUrlSafety(url, { allowPrivate: false, resolve });
 
-      expect(result).toEqual({ safe: false, reason: expect.stringMatching(/resolve/) });
+      expect(result.safe).toBe(false);
+      expect(!result.safe && result.reason).toMatch(/resolve/);
     },
   );
 

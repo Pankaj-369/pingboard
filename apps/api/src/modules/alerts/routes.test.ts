@@ -49,14 +49,11 @@ const stored = async (id: string) =>
 
 describe('POST /alert-channels', () => {
   it('creates a webhook channel and returns its secret once', async () => {
-    const res = await request(app)
-      .post(base)
-      .set(headers.admin)
-      .send({
-        type: 'webhook',
-        name: 'Slack #ops',
-        url: 'https://hooks.slack.com/services/T0/B0/xyz',
-      });
+    const res = await request(app).post(base).set(headers.admin).send({
+      type: 'webhook',
+      name: 'Slack #ops',
+      url: 'https://hooks.slack.com/services/T0/B0/xyz',
+    });
 
     expect(res.status).toBe(201);
     const { secret } = res.body as { secret: string };

@@ -1,0 +1,143 @@
+// The one place the frontend talks to the API. It keeps the access token in memory and
+// refreshes it transparently:
+//
+//   request ──► 401? ──► POST /api/auth/refresh (sends the httpOnly cookie)
+//                          ├─ ok   → store the new access token, retry the request once
+//                          └─ fail → forget the token, tell the app "session expired"
+//
+// The access token lives only in a variable: not in localStorage, where any injected
+// script could read it. A page reload loses it, so the app calls refresh() on start
+// to get a new one from the cookie.
+
+export interface ApiErrorBody {
+  error: {
+    code: string;
+    message: string;
+    issues?: { path: (string | number)[]; message: string }[];
+  };
+}
+
+/** An error response from the API (or a network failure, as status 0). */
+export class ApiError extends Error {
+  override name = 'ApiError';
+
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly issues: ApiErrorBody['error']['issues'] = [],
+  ) {
+    super(message);
+  }
+}
+
+export interface Session {
+  accessToken: string;
+  user: { id: string; email: string; name: string };
+}
+
+export interface ApiClientOptions {
+  /** Injectable for tests. */
+  fetch?: typeof fetch;
+  /** Called when the session can't be refreshed any more (the user must log in again). */
+  onSessionExpired?: () => void;
+}
+
+export interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  body?: unknown;
+}
+
+const REFRESH_PATH = '/api/auth/refresh';
+
+// Requests where a 401 means "wrong password" or "no session", not "token expired":
+// refreshing and retrying them would make no sense (and could loop).
+const NO_REFRESH_PATHS = ['/api/auth/login', '/api/auth/register', REFRESH_PATH];
+
+export function createApiClient({
+  fetch: fetchImpl = (...args) => fetch(...args),
+  onSessionExpired = () => {},
+}: ApiClientOptions = {}) {
+  let accessToken: string | null = null;
+  // The refresh in progress, shared by everyone who needs it (see refresh()).
+  let refreshing: Promise<Session | null> | null = null;
+
+  async function send(path: string, { method = 'GET', body }: RequestOptions): Promise<Response> {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    if (accessToken) headers.authorization = `Bearer ${accessToken}`;
+    try {
+      return await fetchImpl(path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        // Send and accept cookies (the refresh cookie) on same-origin requests.
+        credentials: 'same-origin',
+      });
+    } catch {
+      throw new ApiError(0, 'NETWORK_ERROR', 'Could not reach the server. Check your connection.');
+    }
+  }
+
+  async function parse<T>(response: Response): Promise<T> {
+    if (response.status === 204) return undefined as T;
+    const data: unknown = await response.json().catch(() => null);
+    if (response.ok) return data as T;
+
+    const error = (data as Partial<ApiErrorBody> | null)?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? 'HTTP_ERROR',
+      error?.message ?? `Request failed (${response.status})`,
+      error?.issues,
+    );
+  }
+
+  /**
+   * Gets a new access token using the refresh cookie. Returns null if there's no valid
+   * session. Single-flight: if a refresh is already running, callers share it instead of
+   * starting another. That matters because refresh tokens rotate (each works once): two
+   * parallel refreshes would send the same cookie twice, the server would see a reused
+   * token and log the user out everywhere.
+   */
+  function refresh(): Promise<Session | null> {
+    refreshing ??= (async () => {
+      try {
+        const session = await parse<Session>(await send(REFRESH_PATH, { method: 'POST' }));
+        accessToken = session.accessToken;
+        return session;
+      } catch {
+        accessToken = null;
+        return null;
+      } finally {
+        refreshing = null;
+      }
+    })();
+    return refreshing;
+  }
+
+  /** Sends a request; on 401 refreshes the token once and retries. */
+  async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    const response = await send(path, options);
+    if (response.status !== 401 || NO_REFRESH_PATHS.includes(path)) return parse<T>(response);
+
+    const session = await refresh();
+    if (!session) {
+      onSessionExpired();
+      return parse<T>(response); // throws the original 401
+    }
+    // Retry exactly once. If this is a 401 again, it's returned as an error, not retried.
+    return parse<T>(await send(path, options));
+  }
+
+  return {
+    request,
+    refresh,
+    setAccessToken(token: string | null) {
+      accessToken = token;
+    },
+    hasAccessToken: () => accessToken !== null,
+  };
+}
+
+export type ApiClient = ReturnType<typeof createApiClient>;

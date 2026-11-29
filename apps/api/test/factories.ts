@@ -1,13 +1,14 @@
 // Small helpers that insert valid rows with sensible defaults, so a test only spells
 // out the fields it actually cares about: `await createMonitor({ orgId, intervalSeconds: 30 })`.
 import { randomUUID } from 'node:crypto';
-import { memberships, monitors, organizations, users } from '../src/db/schema.js';
+import { incidents, memberships, monitors, organizations, users } from '../src/db/schema.js';
 import { testDb } from './db.js';
 
 type NewUser = typeof users.$inferInsert;
 type NewOrganization = typeof organizations.$inferInsert;
 type NewMonitor = typeof monitors.$inferInsert;
 type NewMembership = typeof memberships.$inferInsert;
+type NewIncident = typeof incidents.$inferInsert;
 
 /** Short random suffix so emails and slugs never collide between tests. */
 const unique = () => randomUUID().slice(0, 8);
@@ -45,4 +46,12 @@ export async function createMonitor(values: Partial<NewMonitor> & { orgId: strin
     .values({ name: 'Example', url: 'https://example.com', ...values })
     .returning();
   return monitor!;
+}
+
+export async function createIncident(values: Partial<NewIncident> & { monitorId: string }) {
+  const [incident] = await testDb
+    .insert(incidents)
+    .values({ cause: 'Timed out after 10000 ms', ...values })
+    .returning();
+  return incident!;
 }

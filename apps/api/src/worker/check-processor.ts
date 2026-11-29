@@ -2,10 +2,12 @@
 // than a BullMQ Job, so tests call it directly without a queue.
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import type { Database } from '../db/client.js';
+import type { Database, Transaction } from '../db/client.js';
 import { checks, monitors } from '../db/schema.js';
-import { isForeignKeyViolation } from '../lib/db-errors.js';
+import type { OrgEvent, OrgEventPublisher } from '../lib/org-events.js';
+import { openIncident, resolveOpenIncident, type Incident } from '../modules/incidents/service.js';
 import { executeCheck, type CheckResult } from './check-executor.js';
+import { evaluateCheck, type IncidentEvent, type MonitorStatus } from './incident-state.js';
 import type { CheckJobData } from './queues.js';
 
 // Job data comes from our own queue, but Redis is still outside the process: validate
@@ -14,18 +16,35 @@ const checkJobDataSchema = z.object({ monitorId: z.uuid() });
 
 export interface CheckProcessorDeps {
   db: Database;
+  events: OrgEventPublisher;
 }
 
+export interface IncidentChange {
+  type: IncidentEvent['type'];
+  incident: Incident;
+}
+
+type SkipReason = 'not_found' | 'paused';
+
 export type CheckOutcome =
-  | { status: 'checked'; monitorId: string; result: CheckResult }
-  | { status: 'skipped'; monitorId: string; reason: 'not_found' | 'paused' };
+  | {
+      status: 'checked';
+      monitorId: string;
+      result: CheckResult;
+      monitorStatus: MonitorStatus;
+      incidentChanges: IncidentChange[];
+    }
+  | { status: 'skipped'; monitorId: string; reason: SkipReason };
 
 export async function processCheck(
-  { db }: CheckProcessorDeps,
+  { db, events }: CheckProcessorDeps,
   data: CheckJobData,
 ): Promise<CheckOutcome> {
   const { monitorId } = checkJobDataSchema.parse(data);
+  const skipped = (reason: SkipReason): CheckOutcome => ({ status: 'skipped', monitorId, reason });
 
+  // A plain read, outside any transaction: the HTTP request can take up to 30 s and we
+  // must not hold a row lock (or a pooled connection) while waiting on someone's site.
   const [monitor] = await db
     .select({
       url: monitors.url,
@@ -39,23 +58,102 @@ export async function processCheck(
 
   // Removing a job scheduler doesn't remove a job that is already waiting, so a job can
   // still arrive for a monitor that was just deleted or paused. Skipping is correct.
-  if (!monitor) return { status: 'skipped', monitorId, reason: 'not_found' };
-  if (monitor.isPaused) return { status: 'skipped', monitorId, reason: 'paused' };
+  if (!monitor) return skipped('not_found');
+  if (monitor.isPaused) return skipped('paused');
 
   const checkedAt = new Date();
   const result = await executeCheck(monitor);
 
-  // Both writes or neither: a stored check always matches last_checked_at.
-  try {
-    await db.transaction(async (tx) => {
-      await tx.insert(checks).values({ monitorId, checkedAt, ...result });
-      await tx.update(monitors).set({ lastCheckedAt: checkedAt }).where(eq(monitors.id, monitorId));
-    });
-  } catch (error) {
-    // The monitor was deleted while its request was in flight; nothing to record.
-    if (isForeignKeyViolation(error)) return { status: 'skipped', monitorId, reason: 'not_found' };
-    throw error;
+  const recorded = await db.transaction((tx) => recordCheck(tx, monitorId, checkedAt, result));
+  if ('skipped' in recorded) return skipped(recorded.skipped);
+
+  // Publish only after the commit, so a listener never sees something that was rolled back.
+  await events.publish(recorded.orgId, toOrgEvents(monitorId, recorded, checkedAt, result));
+
+  return {
+    status: 'checked',
+    monitorId,
+    result,
+    monitorStatus: recorded.monitorStatus,
+    incidentChanges: recorded.incidentChanges,
+  };
+}
+
+type Recorded =
+  | { skipped: SkipReason }
+  | { orgId: string; monitorStatus: MonitorStatus; incidentChanges: IncidentChange[] };
+
+/**
+ * Stores the check and applies the state machine, all in one transaction.
+ *
+ * `SELECT … FOR UPDATE` locks the monitor row until the transaction ends. A second
+ * check of the same monitor (e.g. a retried job) waits here and then reads the state
+ * this one wrote, so two checks can never both see "up, 2 failures" and both open an
+ * incident. The monitor's state, its check row and the incident change are committed
+ * together or not at all.
+ */
+async function recordCheck(
+  tx: Transaction,
+  monitorId: string,
+  checkedAt: Date,
+  result: CheckResult,
+): Promise<Recorded> {
+  const [state] = await tx
+    .select({
+      orgId: monitors.orgId,
+      status: monitors.status,
+      consecutiveFailures: monitors.consecutiveFailures,
+      failureThreshold: monitors.failureThreshold,
+      isPaused: monitors.isPaused,
+    })
+    .from(monitors)
+    .where(eq(monitors.id, monitorId))
+    .for('update');
+
+  // Deleted or paused while the request was in flight: the result no longer matters.
+  if (!state) return { skipped: 'not_found' };
+  if (state.isPaused) return { skipped: 'paused' };
+
+  const { nextState, events } = evaluateCheck(state, result);
+
+  await tx.insert(checks).values({ monitorId, checkedAt, ...result });
+  await tx
+    .update(monitors)
+    .set({ ...nextState, lastCheckedAt: checkedAt })
+    .where(eq(monitors.id, monitorId));
+
+  const incidentChanges: IncidentChange[] = [];
+  for (const event of events) {
+    if (event.type === 'opened') {
+      const incident = await openIncident(tx, monitorId, checkedAt, event.cause);
+      incidentChanges.push({ type: 'opened', incident });
+    } else {
+      const incident = await resolveOpenIncident(tx, monitorId, checkedAt);
+      if (incident) incidentChanges.push({ type: 'resolved', incident });
+    }
   }
 
-  return { status: 'checked', monitorId, result };
+  return { orgId: state.orgId, monitorStatus: nextState.status, incidentChanges };
+}
+
+function toOrgEvents(
+  monitorId: string,
+  recorded: { monitorStatus: MonitorStatus; incidentChanges: IncidentChange[] },
+  checkedAt: Date,
+  result: CheckResult,
+): OrgEvent[] {
+  const { ok, statusCode, responseTimeMs, error } = result;
+  return [
+    {
+      type: 'check',
+      monitorId,
+      status: recorded.monitorStatus,
+      check: { checkedAt, ok, statusCode, responseTimeMs, error },
+    },
+    ...recorded.incidentChanges.map(({ type, incident }): OrgEvent => ({
+      type: `incident.${type}`,
+      monitorId,
+      incident,
+    })),
+  ];
 }

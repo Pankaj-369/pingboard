@@ -1,18 +1,33 @@
 // The processor against the real test database and a local HTTP server.
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { testDb } from '../../test/db.js';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { testDb, testPool } from '../../test/db.js';
 import { createMonitor, createOrganization } from '../../test/factories.js';
 import { startTestServer, type TestServer } from '../../test/http-server.js';
-import { checks, monitors } from '../db/schema.js';
+import { checks, incidents, monitors } from '../db/schema.js';
+import type { OrgEvent, OrgEventPublisher } from '../lib/org-events.js';
 import { processCheck } from './check-processor.js';
 
 let server: TestServer;
 let orgId: string;
 
+/** Records what would have been published to Redis. */
+let published: { orgId: string; event: OrgEvent }[];
+const events: OrgEventPublisher = {
+  publish(orgId, list) {
+    published.push(...list.map((event) => ({ orgId, event })));
+    return Promise.resolve();
+  },
+};
+const deps = { db: testDb, events };
+
 beforeAll(async () => {
   server = await startTestServer();
   orgId = (await createOrganization()).id;
+});
+
+beforeEach(() => {
+  published = [];
 });
 
 afterAll(async () => {
@@ -22,14 +37,24 @@ afterAll(async () => {
 const checksFor = (monitorId: string) =>
   testDb.select().from(checks).where(eq(checks.monitorId, monitorId));
 
+const incidentsFor = (monitorId: string) =>
+  testDb.select().from(incidents).where(eq(incidents.monitorId, monitorId));
+
 const storedMonitor = async (monitorId: string) =>
   (await testDb.select().from(monitors).where(eq(monitors.id, monitorId)))[0]!;
 
-describe('processCheck', () => {
+/** Points the monitor at a path of the test server, i.e. makes the "site" up or down. */
+const pointAt = (monitorId: string, path: string) =>
+  testDb
+    .update(monitors)
+    .set({ url: `${server.url}${path}` })
+    .where(eq(monitors.id, monitorId));
+
+describe('processCheck: storing checks', () => {
   it('stores a successful check and updates last_checked_at', async () => {
     const monitor = await createMonitor({ orgId, url: `${server.url}/status/200` });
 
-    const outcome = await processCheck({ db: testDb }, { monitorId: monitor.id });
+    const outcome = await processCheck(deps, { monitorId: monitor.id });
 
     expect(outcome).toMatchObject({ status: 'checked', result: { ok: true, statusCode: 200 } });
     const [check] = await checksFor(monitor.id);
@@ -41,7 +66,7 @@ describe('processCheck', () => {
   it('stores a failed check with its error', async () => {
     const monitor = await createMonitor({ orgId, url: `${server.url}/status/503` });
 
-    await processCheck({ db: testDb }, { monitorId: monitor.id });
+    await processCheck(deps, { monitorId: monitor.id });
 
     const [check] = await checksFor(monitor.id);
     expect(check).toMatchObject({
@@ -60,61 +85,201 @@ describe('processCheck', () => {
       timeoutMs: 1000,
     });
 
-    await processCheck({ db: testDb }, { monitorId: monitor.id });
+    await processCheck(deps, { monitorId: monitor.id });
 
     const [check] = await checksFor(monitor.id);
     expect(check).toMatchObject({ ok: false, statusCode: null, error: 'Timed out after 1000 ms' });
     expect(server.requests.at(-1)).toMatchObject({ method: 'HEAD', path: '/slow/3000' });
   });
 
-  it('does not change the monitor status (incidents arrive in a later PR)', async () => {
-    const monitor = await createMonitor({ orgId, url: `${server.url}/status/500` });
-
-    await processCheck({ db: testDb }, { monitorId: monitor.id });
-
-    expect(await storedMonitor(monitor.id)).toMatchObject({
-      status: 'pending',
-      consecutiveFailures: 0,
-    });
+  it('rejects malformed job data', async () => {
+    await expect(processCheck(deps, { monitorId: 'not-a-uuid' })).rejects.toThrow();
   });
+});
 
+describe('processCheck: skipping', () => {
   it('skips a paused monitor without making a request', async () => {
     const monitor = await createMonitor({ orgId, url: `${server.url}/status/200`, isPaused: true });
     const requestsBefore = server.requests.length;
 
-    const outcome = await processCheck({ db: testDb }, { monitorId: monitor.id });
+    const outcome = await processCheck(deps, { monitorId: monitor.id });
 
     expect(outcome).toEqual({ status: 'skipped', monitorId: monitor.id, reason: 'paused' });
     expect(await checksFor(monitor.id)).toHaveLength(0);
     expect(server.requests).toHaveLength(requestsBefore);
+    expect(published).toEqual([]);
   });
 
   it('skips a monitor that was deleted after its job was queued', async () => {
     const monitorId = '33333333-3333-4333-8333-333333333333';
 
-    const outcome = await processCheck({ db: testDb }, { monitorId });
+    const outcome = await processCheck(deps, { monitorId });
 
     expect(outcome).toEqual({ status: 'skipped', monitorId, reason: 'not_found' });
   });
 
-  it('skips a monitor deleted while its request was in flight', async () => {
-    const monitor = await createMonitor({ orgId, url: `${server.url}/slow/301` });
-
-    const processing = processCheck({ db: testDb }, { monitorId: monitor.id });
-    // Delete only once the request has reached the server, i.e. after the monitor was loaded.
+  /** Starts a slow check and runs `change` once the request has reached the server. */
+  async function changeMidCheck(path: string, change: (monitorId: string) => Promise<unknown>) {
+    const monitor = await createMonitor({ orgId, url: `${server.url}${path}` });
+    const processing = processCheck(deps, { monitorId: monitor.id });
+    // The request arriving means the monitor was already loaded for this check.
     await vi.waitFor(() => {
-      expect(server.requests.some((r) => r.path === '/slow/301')).toBe(true);
+      expect(server.requests.some((r) => r.path === path)).toBe(true);
     });
-    await testDb.delete(monitors).where(eq(monitors.id, monitor.id));
+    await change(monitor.id);
+    return { monitor, outcome: await processing };
+  }
 
-    expect(await processing).toEqual({
-      status: 'skipped',
-      monitorId: monitor.id,
-      reason: 'not_found',
+  it('skips a monitor deleted while its request was in flight', async () => {
+    const { monitor, outcome } = await changeMidCheck('/slow/301', (id) =>
+      testDb.delete(monitors).where(eq(monitors.id, id)),
+    );
+
+    expect(outcome).toEqual({ status: 'skipped', monitorId: monitor.id, reason: 'not_found' });
+  });
+
+  it('skips a monitor paused while its request was in flight', async () => {
+    const { monitor, outcome } = await changeMidCheck('/slow/302', (id) =>
+      testDb.update(monitors).set({ isPaused: true }).where(eq(monitors.id, id)),
+    );
+
+    expect(outcome).toEqual({ status: 'skipped', monitorId: monitor.id, reason: 'paused' });
+    expect(await checksFor(monitor.id)).toHaveLength(0);
+    expect(published).toEqual([]);
+  });
+});
+
+describe('processCheck: incidents', () => {
+  it('drives a monitor up → down → up and records exactly one incident', async () => {
+    const monitor = await createMonitor({
+      orgId,
+      url: `${server.url}/status/200`,
+      failureThreshold: 2,
+    });
+    const check = () => processCheck(deps, { monitorId: monitor.id });
+
+    await check();
+    expect(await storedMonitor(monitor.id)).toMatchObject({ status: 'up' });
+
+    await pointAt(monitor.id, '/status/500');
+    await check(); // 1st failure: below the threshold
+    expect(await storedMonitor(monitor.id)).toMatchObject({ status: 'up', consecutiveFailures: 1 });
+    expect(await incidentsFor(monitor.id)).toHaveLength(0);
+
+    const opened = await check(); // 2nd failure: down, incident opens
+    await check(); // still down: no second incident
+    expect(await storedMonitor(monitor.id)).toMatchObject({
+      status: 'down',
+      consecutiveFailures: 3,
+    });
+
+    await pointAt(monitor.id, '/status/200');
+    const resolved = await check(); // recovers
+    expect(await storedMonitor(monitor.id)).toMatchObject({ status: 'up', consecutiveFailures: 0 });
+
+    const stored = await incidentsFor(monitor.id);
+    expect(stored).toHaveLength(1);
+    const [incident] = stored;
+    const failingChecks = (await checksFor(monitor.id)).filter((c) => !c.ok);
+    expect(incident).toMatchObject({
+      cause: 'Unexpected status 500 (expected 2xx or 3xx)',
+      // The incident starts at the check that crossed the threshold (the 2nd failure).
+      startedAt: failingChecks[1]!.checkedAt,
+    });
+    expect(incident!.resolvedAt).not.toBeNull();
+
+    expect(opened).toMatchObject({
+      incidentChanges: [{ type: 'opened', incident: { id: incident!.id } }],
+    });
+    expect(resolved).toMatchObject({
+      incidentChanges: [{ type: 'resolved', incident: { id: incident!.id } }],
     });
   });
 
-  it('rejects malformed job data', async () => {
-    await expect(processCheck({ db: testDb }, { monitorId: 'not-a-uuid' })).rejects.toThrow();
+  it('opens only one incident when two checks of the same monitor race', async () => {
+    // Threshold 1: each of the two failing checks would open an incident on its own.
+    const monitor = await createMonitor({
+      orgId,
+      url: `${server.url}/status/500`,
+      failureThreshold: 1,
+      status: 'up',
+    });
+
+    // Force a real overlap: the test holds the monitor's row lock, both checks run their
+    // request and then queue up behind the lock, and only then is it released. With
+    // FOR UPDATE the second check waits for the first to commit and reads status `down`.
+    // Without it, both would read `up` and both try to open an incident.
+    const blocker = await testPool.connect();
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT 1 FROM monitors WHERE id = $1 FOR UPDATE', [monitor.id]);
+
+    const racing = Promise.allSettled([
+      processCheck(deps, { monitorId: monitor.id }),
+      processCheck(deps, { monitorId: monitor.id }),
+    ]);
+    await vi.waitFor(async () => expect(await sessionsWaitingForLock()).toBe(2), {
+      timeout: 5000,
+    });
+    await blocker.query('COMMIT');
+    blocker.release();
+    const outcomes = await racing;
+
+    expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect(await incidentsFor(monitor.id)).toHaveLength(1);
+    expect(await checksFor(monitor.id)).toHaveLength(2);
+    expect(await storedMonitor(monitor.id)).toMatchObject({
+      status: 'down',
+      consecutiveFailures: 2,
+    });
+  });
+});
+
+/** Database sessions currently blocked waiting for a lock. */
+async function sessionsWaitingForLock(): Promise<number> {
+  const { rows } = await testPool.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM pg_stat_activity
+     WHERE wait_event_type = 'Lock' AND datname = current_database()`,
+  );
+  return rows[0]!.n;
+}
+
+describe('processCheck: live events', () => {
+  it('publishes a check event with the new status to the monitor’s org', async () => {
+    const monitor = await createMonitor({ orgId, url: `${server.url}/status/200` });
+
+    await processCheck(deps, { monitorId: monitor.id });
+
+    expect(published).toEqual([
+      {
+        orgId,
+        event: {
+          type: 'check',
+          monitorId: monitor.id,
+          status: 'up',
+          check: expect.objectContaining({ ok: true, statusCode: 200 }) as unknown,
+        },
+      },
+    ]);
+  });
+
+  it('publishes incident events after the check event', async () => {
+    const monitor = await createMonitor({
+      orgId,
+      url: `${server.url}/status/500`,
+      failureThreshold: 1,
+    });
+
+    await processCheck(deps, { monitorId: monitor.id });
+    await pointAt(monitor.id, '/status/200');
+    await processCheck(deps, { monitorId: monitor.id });
+
+    expect(published.map(({ event }) => event.type)).toEqual([
+      'check',
+      'incident.opened',
+      'check',
+      'incident.resolved',
+    ]);
+    const [incident] = await incidentsFor(monitor.id);
+    expect(published[1]!.event).toMatchObject({ incident: { id: incident!.id } });
   });
 });

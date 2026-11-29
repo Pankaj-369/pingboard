@@ -1,0 +1,13 @@
+@import 'tailwindcss';
+
+/*
+ * One accent colour (indigo) on a neutral (zinc) palette. Components use `accent-*` rather
+ * than `indigo-*`, so the accent can be changed here in one place.
+ */
+@theme {
+  --color-accent-50: oklch(0.962 0.018 272.314);
+  --color-accent-100: oklch(0.93 0.034 272.788);
+  --color-accent-500: oklch(0.585 0.233 277.117);
+  --color-accent-600: oklch(0.511 0.262 276.966);
+  --color-accent-700: oklch(0.457 0.24 277.023);
+}

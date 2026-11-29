@@ -2,7 +2,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { monitors } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
-import { checkUrlSafety, type UrlSafetyOptions } from '../../lib/url-safety.js';
+import { assertSafeUrl, type UrlSafetyOptions } from '../../lib/url-safety.js';
 import type { MonitorScheduler } from '../../worker/scheduler.js';
 import { resolveOpenIncident } from '../incidents/service.js';
 import {
@@ -35,11 +35,6 @@ const inOrg = (orgId: string, monitorId: string) =>
   and(eq(monitors.id, monitorId), eq(monitors.orgId, orgId));
 
 const monitorNotFound = () => new AppError(404, 'NOT_FOUND', 'Monitor not found');
-
-async function assertSafeUrl(url: string, urlSafety: UrlSafetyOptions): Promise<void> {
-  const result = await checkUrlSafety(url, urlSafety);
-  if (!result.safe) throw new AppError(400, 'UNSAFE_URL', result.reason);
-}
 
 export async function listMonitors(db: Database, orgId: string): Promise<Monitor[]> {
   return db

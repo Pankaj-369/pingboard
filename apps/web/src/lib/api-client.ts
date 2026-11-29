@@ -39,8 +39,6 @@ export interface Session {
 export interface ApiClientOptions {
   /** Injectable for tests. */
   fetch?: typeof fetch;
-  /** Called when the session can't be refreshed any more (the user must log in again). */
-  onSessionExpired?: () => void;
 }
 
 export interface RequestOptions {
@@ -56,9 +54,10 @@ const NO_REFRESH_PATHS = ['/api/auth/login', '/api/auth/register', REFRESH_PATH]
 
 export function createApiClient({
   fetch: fetchImpl = (...args) => fetch(...args),
-  onSessionExpired = () => {},
 }: ApiClientOptions = {}) {
   let accessToken: string | null = null;
+  // Told when the session can't be refreshed any more (the user must log in again).
+  const sessionExpiredListeners = new Set<() => void>();
   // The refresh in progress, shared by everyone who needs it (see refresh()).
   let refreshing: Promise<Session | null> | null = null;
 
@@ -123,7 +122,7 @@ export function createApiClient({
 
     const session = await refresh();
     if (!session) {
-      onSessionExpired();
+      sessionExpiredListeners.forEach((listener) => listener());
       return parse<T>(response); // throws the original 401
     }
     // Retry exactly once. If this is a 401 again, it's returned as an error, not retried.
@@ -137,6 +136,13 @@ export function createApiClient({
       accessToken = token;
     },
     hasAccessToken: () => accessToken !== null,
+    /** Subscribes to "session expired"; returns the unsubscribe function. */
+    onSessionExpired(listener: () => void) {
+      sessionExpiredListeners.add(listener);
+      return () => {
+        sessionExpiredListeners.delete(listener);
+      };
+    },
   };
 }
 

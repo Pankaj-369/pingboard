@@ -63,7 +63,8 @@ describe('createApiClient', () => {
         () => json(401, { error: { code: 'INVALID_REFRESH_TOKEN', message: 'Session expired' } }),
       ],
     });
-    const client = createApiClient({ fetch: api.fetch, onSessionExpired });
+    const client = createApiClient({ fetch: api.fetch });
+    client.onSessionExpired(onSessionExpired);
     client.setAccessToken('expired');
 
     await expect(client.request('/api/auth/me')).rejects.toMatchObject({

@@ -5,6 +5,7 @@ import { WORKER_CONCURRENCY, WORKER_SHUTDOWN_TIMEOUT_MS } from './config/constan
 import { env } from './config/env.js';
 import { createDatabase } from './db/client.js';
 import { logger } from './lib/logger.js';
+import { createOrgEventPublisher } from './lib/org-events.js';
 import { createRedis } from './lib/redis.js';
 import { registerShutdown } from './lib/shutdown.js';
 import { processCheck, type CheckOutcome } from './worker/check-processor.js';
@@ -19,10 +20,15 @@ const { db, pool } = createDatabase(env.DATABASE_URL);
 const redis = createRedis(env.REDIS_URL, { maxRetriesPerRequest: null });
 const checksQueue = createChecksQueue(redis);
 const scheduler = createMonitorScheduler(checksQueue);
+// Live events get their own connection with ioredis's normal retry limit: if Redis is
+// down, publishing fails after a few retries (and is logged) instead of waiting forever
+// and holding up checks that are already stored.
+const publisherRedis = createRedis(env.REDIS_URL);
+const events = createOrgEventPublisher(publisherRedis, log);
 
 const worker = new Worker<CheckJobData, CheckOutcome>(
   CHECKS_QUEUE,
-  (job) => processCheck({ db }, job.data),
+  (job) => processCheck({ db, events }, job.data),
   // Checks mostly wait on the network, so one process can run many at once.
   { connection: redis, concurrency: WORKER_CONCURRENCY },
 );
@@ -36,6 +42,9 @@ worker.on('completed', (_job, outcome) => {
       { monitorId: outcome.monitorId, ok, statusCode, responseTimeMs, error },
       'Check done',
     );
+    for (const { type, incident } of outcome.incidentChanges) {
+      log.info({ monitorId: outcome.monitorId, incidentId: incident.id }, `Incident ${type}`);
+    }
   }
 });
 // A failed job means a bug or an outage of our own (e.g. database down), not a site
@@ -54,6 +63,7 @@ registerShutdown(
     { name: 'worker', run: () => worker.close() },
     { name: 'queue', run: () => checksQueue.close() },
     { name: 'redis', run: () => redis.quit() },
+    { name: 'publisher redis', run: () => publisherRedis.quit() },
     { name: 'database', run: () => pool.end() },
   ],
   log,

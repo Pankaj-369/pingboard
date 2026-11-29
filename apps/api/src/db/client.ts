@@ -4,6 +4,9 @@ import * as schema from './schema.js';
 
 export type Database = NodePgDatabase<typeof schema>;
 
+/** The `tx` handle inside `db.transaction(async (tx) => ...)`. */
+export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+
 export interface DatabaseConnection {
   db: Database;
   /** Kept so callers can close the connections on shutdown with `pool.end()`. */

@@ -14,11 +14,6 @@ export function getPgError(error: unknown): pg.DatabaseError | undefined {
   return cause instanceof pg.DatabaseError ? cause : undefined;
 }
 
-/** True if `error` is a foreign-key violation, e.g. the referenced row was deleted. */
-export function isForeignKeyViolation(error: unknown): boolean {
-  return getPgError(error)?.code === PG_ERROR.FOREIGN_KEY_VIOLATION;
-}
-
 /**
  * True if `error` is a unique-constraint violation, optionally of a specific
  * constraint. Lets us insert first and handle "already exists" afterwards, which is

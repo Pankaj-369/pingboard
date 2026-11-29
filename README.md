@@ -93,6 +93,8 @@ All under `/api/orgs/:orgId/monitors`. Any member can read; admins and owners ca
 | `DELETE /:monitorId`               | Delete a monitor (and its checks and incidents)    |
 | `POST /:monitorId/pause`, `resume` | Pause or resume checks; resuming resets to pending |
 
+Pausing a monitor that is down also closes its open incident.
+
 Fields: `name`, `url` (http or https), `method` (`GET` or `HEAD`, default `GET`),
 `intervalSeconds` (30–3600, default 60), `timeoutMs` (1000–30000 and less than the interval,
 default 10000), `expectedStatus` (100–599, or `null` for any 2xx/3xx), `failureThreshold`
@@ -105,6 +107,19 @@ and link-local targets (e.g. `localhost`, `10.x`, `169.254.169.254`) are refused
 `400 UNSAFE_URL`. To monitor local services during development, set
 `ALLOW_PRIVATE_TARGETS=true` in `.env` (refused when `NODE_ENV=production`).
 
+### Incidents
+
+Read-only (the worker opens and resolves incidents). Any member can read.
+
+| Endpoint                                             | What it does                          |
+| ---------------------------------------------------- | ------------------------------------- |
+| `GET /api/orgs/:orgId/incidents`                     | The org's incidents, newest first     |
+| `GET /api/orgs/:orgId/monitors/:monitorId/incidents` | One monitor's incidents, newest first |
+
+Query: `status=open|resolved` (default both), `limit` (1–100, default 50). Each incident has
+`id`, `monitorId`, `monitorName`, `startedAt`, `resolvedAt` (`null` while open) and `cause`
+(the error of the check that opened it).
+
 ## How checks run
 
 The API and the worker are two processes built from the same code (`server.ts` and
@@ -115,18 +130,23 @@ The API and the worker are two processes built from the same code (`server.ts` a
    first check runs right away.
 2. The worker (`npm run dev:worker -w apps/api`, or `start:worker` after a build) takes jobs
    from the `checks` queue, 10 at a time. For each one it loads the monitor from the
-   database, makes the HTTP request (timeout via `AbortController`, redirects followed) and
-   stores a row in `checks` plus `last_checked_at` in one transaction.
+   database and makes the HTTP request (timeout via `AbortController`, redirects followed).
 3. Failures are stored with a readable error such as `Timed out after 10000 ms`,
    `DNS lookup failed: host not found`, `Connection refused` or `TLS error: ...`.
-4. On startup the worker rebuilds every scheduler from the database, which is the source of
+4. In one transaction, with the monitor row locked (`SELECT … FOR UPDATE`), it stores the
+   check, runs the incident state machine (`worker/incident-state.ts`) and saves the result:
+   - `failureThreshold` failures in a row → status `down`, an incident opens
+   - the first success while `down` → status `up`, the incident is resolved
+   - fewer failures in a row than the threshold change nothing (no alerts for a flapping site)
+5. After the commit it publishes a `check` event (and `incident.opened` /
+   `incident.resolved` when they happen) as JSON on the Redis channel `org:<orgId>`, for the
+   live dashboard.
+6. On startup the worker rebuilds every scheduler from the database, which is the source of
    truth, so Redis can be wiped or out of date without losing monitors.
 
 Both processes shut down gracefully on `SIGTERM`/`SIGINT`. The API stops accepting requests,
 and the worker waits for the checks in progress (up to 35 s). Then both close the queue,
 Redis and the database pool.
-
-Incidents (marking a monitor up or down) arrive in the next part of the build.
 
 ## Repository layout
 

@@ -18,7 +18,8 @@ function monitorIdOf(req: Request): string {
 }
 
 /** Mounted at /api/orgs/:orgId/monitors. Members read; admins and owners write. */
-export function monitorsRouter({ db }: AppDeps, urlSafety: UrlSafetyOptions): Router {
+export function monitorsRouter({ db, scheduler }: AppDeps, urlSafety: UrlSafetyOptions): Router {
+  const writeDeps: monitorService.MonitorWriteDeps = { db, scheduler, urlSafety };
   // mergeParams: makes :orgId from the mount path visible to requireRole.
   const router = Router({ mergeParams: true });
   const requireRole = createRequireRole(db);
@@ -33,7 +34,7 @@ export function monitorsRouter({ db }: AppDeps, urlSafety: UrlSafetyOptions): Ro
 
   router.post('/', canWrite, async (req, res) => {
     const input = createMonitorSchema.parse(req.body);
-    const monitor = await monitorService.createMonitor(db, orgIdOf(req), input, urlSafety);
+    const monitor = await monitorService.createMonitor(writeDeps, orgIdOf(req), input);
     res.status(201).json({ monitor });
   });
 
@@ -44,27 +45,23 @@ export function monitorsRouter({ db }: AppDeps, urlSafety: UrlSafetyOptions): Ro
   router.patch('/:monitorId', canWrite, async (req, res) => {
     const monitorId = monitorIdOf(req);
     const patch = updateMonitorSchema.parse(req.body);
-    const monitor = await monitorService.updateMonitor(
-      db,
-      orgIdOf(req),
-      monitorId,
-      patch,
-      urlSafety,
-    );
+    const monitor = await monitorService.updateMonitor(writeDeps, orgIdOf(req), monitorId, patch);
     res.json({ monitor });
   });
 
   router.delete('/:monitorId', canWrite, async (req, res) => {
-    await monitorService.deleteMonitor(db, orgIdOf(req), monitorIdOf(req));
+    await monitorService.deleteMonitor(writeDeps, orgIdOf(req), monitorIdOf(req));
     res.status(204).end();
   });
 
   router.post('/:monitorId/pause', canWrite, async (req, res) => {
-    res.json({ monitor: await monitorService.pauseMonitor(db, orgIdOf(req), monitorIdOf(req)) });
+    const monitor = await monitorService.pauseMonitor(writeDeps, orgIdOf(req), monitorIdOf(req));
+    res.json({ monitor });
   });
 
   router.post('/:monitorId/resume', canWrite, async (req, res) => {
-    res.json({ monitor: await monitorService.resumeMonitor(db, orgIdOf(req), monitorIdOf(req)) });
+    const monitor = await monitorService.resumeMonitor(writeDeps, orgIdOf(req), monitorIdOf(req));
+    res.json({ monitor });
   });
 
   return router;

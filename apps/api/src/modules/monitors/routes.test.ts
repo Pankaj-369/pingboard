@@ -3,6 +3,7 @@
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { authHeader, buildTestApp } from '../../../test/app.js';
+import { testChecksQueue } from '../../../test/db.js';
 import {
   createMembership,
   createMonitor,
@@ -262,5 +263,50 @@ describe('pause and resume', () => {
     const res = await request(app).post(`${base}/${monitor.id}/${action}`).set(headers.member);
 
     expect(res.status).toBe(403);
+  });
+});
+
+describe('job schedulers (one per active monitor, in Redis)', () => {
+  const stored = (monitorId: string) => testChecksQueue.getJobScheduler(monitorId);
+
+  it('are created with the monitor and follow its interval', async () => {
+    const created = await request(app)
+      .post(base)
+      .set(headers.owner)
+      .send({ name: 'Scheduled', url: 'https://example.com', intervalSeconds: 120 });
+    const { id } = monitorOf(created.body);
+    expect(await stored(id)).toMatchObject({ key: id, every: 120_000 });
+
+    await request(app).patch(`${base}/${id}`).set(headers.owner).send({ intervalSeconds: 300 });
+    expect((await stored(id))?.every).toBe(300_000);
+  });
+
+  it('are removed on pause, restored on resume and removed on delete', async () => {
+    const created = await request(app)
+      .post(base)
+      .set(headers.owner)
+      .send({ name: 'Lifecycle', url: 'https://example.com' });
+    const { id } = monitorOf(created.body);
+
+    await request(app).post(`${base}/${id}/pause`).set(headers.owner);
+    expect(await stored(id)).toBeUndefined();
+
+    await request(app).post(`${base}/${id}/resume`).set(headers.owner);
+    expect((await stored(id))?.every).toBe(60_000);
+
+    await request(app).delete(`${base}/${id}`).set(headers.owner);
+    expect(await stored(id)).toBeUndefined();
+  });
+
+  it('are not touched by requests that fail validation or RBAC', async () => {
+    const before = (await testChecksQueue.getJobSchedulers()).length;
+
+    await request(app)
+      .post(base)
+      .set(headers.member)
+      .send({ name: 'x', url: 'https://example.com' });
+    await request(app).post(base).set(headers.owner).send({ name: 'x', url: 'http://127.0.0.1' });
+
+    expect(await testChecksQueue.getJobSchedulers()).toHaveLength(before);
   });
 });

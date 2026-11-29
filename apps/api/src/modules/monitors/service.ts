@@ -3,6 +3,7 @@ import type { Database } from '../../db/client.js';
 import { monitors } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { checkUrlSafety, type UrlSafetyOptions } from '../../lib/url-safety.js';
+import type { MonitorScheduler } from '../../worker/scheduler.js';
 import {
   monitorSettingsSchema,
   type CreateMonitorInput,
@@ -11,6 +12,20 @@ import {
 } from './schemas.js';
 
 export type Monitor = typeof monitors.$inferSelect;
+
+/**
+ * What the write operations need besides the database: they also keep the monitor's
+ * BullMQ job scheduler in step, and new URLs go through the SSRF guard.
+ *
+ * The DB write happens first and the scheduler call second. If Redis fails in between,
+ * the request errors but the DB change stands; the worker's startup sync repairs the
+ * schedulers from the database, which is the source of truth.
+ */
+export interface MonitorWriteDeps {
+  db: Database;
+  scheduler: MonitorScheduler;
+  urlSafety: UrlSafetyOptions;
+}
 
 // Tenant isolation: every query below filters on BOTH the monitor id and the org id
 // taken from the caller's membership. A monitor id from another org therefore matches
@@ -40,16 +55,16 @@ export async function getMonitor(db: Database, orgId: string, monitorId: string)
 }
 
 export async function createMonitor(
-  db: Database,
+  { db, scheduler, urlSafety }: MonitorWriteDeps,
   orgId: string,
   input: CreateMonitorInput,
-  urlSafety: UrlSafetyOptions,
 ): Promise<Monitor> {
   await assertSafeUrl(input.url, urlSafety);
   const [monitor] = await db
     .insert(monitors)
     .values({ ...input, orgId })
     .returning();
+  await scheduler.schedule(monitor!);
   return monitor!;
 }
 
@@ -83,11 +98,10 @@ function settingsOf(monitor: Monitor): MonitorSettings {
  * timeout is rejected with a 400 instead of failing the DB check constraint.
  */
 export async function updateMonitor(
-  db: Database,
+  { db, scheduler, urlSafety }: MonitorWriteDeps,
   orgId: string,
   monitorId: string,
   patch: UpdateMonitorInput,
-  urlSafety: UrlSafetyOptions,
 ): Promise<Monitor> {
   const existing = await getMonitor(db, orgId, monitorId);
   const settings = monitorSettingsSchema.parse({ ...settingsOf(existing), ...patch });
@@ -102,19 +116,28 @@ export async function updateMonitor(
     .returning();
   // Deleted between the read and the write.
   if (!monitor) throw monitorNotFound();
+
+  // Only the interval lives in the scheduler; every other field is read from the DB at
+  // check time. Re-upserting on every rename would also push the next check back.
+  if (monitor.intervalSeconds !== existing.intervalSeconds) await scheduler.schedule(monitor);
   return monitor;
 }
 
-export async function deleteMonitor(db: Database, orgId: string, monitorId: string): Promise<void> {
+export async function deleteMonitor(
+  { db, scheduler }: MonitorWriteDeps,
+  orgId: string,
+  monitorId: string,
+): Promise<void> {
   const deleted = await db
     .delete(monitors)
     .where(inOrg(orgId, monitorId))
     .returning({ id: monitors.id });
   if (deleted.length === 0) throw monitorNotFound();
+  await scheduler.unschedule(monitorId);
 }
 
 export async function pauseMonitor(
-  db: Database,
+  { db, scheduler }: MonitorWriteDeps,
   orgId: string,
   monitorId: string,
 ): Promise<Monitor> {
@@ -124,6 +147,7 @@ export async function pauseMonitor(
     .where(inOrg(orgId, monitorId))
     .returning();
   if (!monitor) throw monitorNotFound();
+  await scheduler.unschedule(monitorId);
   return monitor;
 }
 
@@ -133,14 +157,18 @@ export async function pauseMonitor(
  * isn't paused changes nothing, so a double click can't wipe a real `up`/`down` status.
  */
 export async function resumeMonitor(
-  db: Database,
+  { db, scheduler }: MonitorWriteDeps,
   orgId: string,
   monitorId: string,
 ): Promise<Monitor> {
-  const [monitor] = await db
+  const [resumed] = await db
     .update(monitors)
     .set({ isPaused: false, status: 'pending', consecutiveFailures: 0 })
     .where(and(inOrg(orgId, monitorId), eq(monitors.isPaused, true)))
     .returning();
-  return monitor ?? getMonitor(db, orgId, monitorId);
+  // Not paused (or not found): nothing changed, so leave the schedule alone too.
+  if (!resumed) return getMonitor(db, orgId, monitorId);
+
+  await scheduler.schedule(resumed);
+  return resumed;
 }

@@ -3,11 +3,16 @@ import { env } from './config/env.js';
 import { createDatabase } from './db/client.js';
 import { logger } from './lib/logger.js';
 import { createRedis } from './lib/redis.js';
+import { createChecksQueue } from './worker/queues.js';
+import { createMonitorScheduler } from './worker/scheduler.js';
 
 const { db, pool } = createDatabase(env.DATABASE_URL);
 const redis = createRedis(env.REDIS_URL);
+// The API only adds and removes job schedulers; the worker process runs the checks.
+const checksQueue = createChecksQueue(redis);
+const scheduler = createMonitorScheduler(checksQueue);
 
-const server = buildApp({ db, redis }).listen(env.PORT, () => {
+const server = buildApp({ db, redis, scheduler }).listen(env.PORT, () => {
   logger.info({ port: env.PORT, env: env.NODE_ENV }, 'API listening');
 });
 

@@ -12,11 +12,14 @@ import { authRouter } from './modules/auth/routes.js';
 import { healthRouter } from './modules/health/routes.js';
 import { monitorsRouter } from './modules/monitors/routes.js';
 import { orgsRouter } from './modules/orgs/routes.js';
+import type { MonitorScheduler } from './worker/scheduler.js';
 
 /** Connections the app needs. Passed in, so tests can supply their own. */
 export interface AppDeps {
   db: Database;
   redis: Redis;
+  /** Keeps each monitor's BullMQ job scheduler in step with the database. */
+  scheduler: MonitorScheduler;
 }
 
 /** Settings tests may override, e.g. a tiny rate limit to test the 429 path. */

@@ -9,6 +9,8 @@ import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import type { RateLimitOptions } from './middleware/rate-limit.js';
 import { requestLogger } from './middleware/request-logger.js';
 import { authRouter } from './modules/auth/routes.js';
+import { alertChannelsRouter } from './modules/alerts/routes.js';
+import type { Notifier } from './modules/alerts/notifier.js';
 import { healthRouter } from './modules/health/routes.js';
 import { incidentsRouter } from './modules/incidents/routes.js';
 import { monitorsRouter } from './modules/monitors/routes.js';
@@ -21,6 +23,8 @@ export interface AppDeps {
   redis: Redis;
   /** Keeps each monitor's BullMQ job scheduler in step with the database. */
   scheduler: MonitorScheduler;
+  /** Sends test notifications to alert channels. */
+  notifier: Notifier;
 }
 
 /** Settings tests may override, e.g. a tiny rate limit to test the 429 path. */
@@ -46,13 +50,12 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
   app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
   // Before the monitors router, which would otherwise see /monitors/:id/incidents first.
   app.use('/api/orgs/:orgId', incidentsRouter(deps));
-  app.use(
-    '/api/orgs/:orgId/monitors',
-    monitorsRouter(deps, {
-      allowPrivate: env.ALLOW_PRIVATE_TARGETS,
-      ...(options.resolveHost && { resolve: options.resolveHost }),
-    }),
-  );
+  const urlSafety = {
+    allowPrivate: env.ALLOW_PRIVATE_TARGETS,
+    ...(options.resolveHost && { resolve: options.resolveHost }),
+  };
+  app.use('/api/orgs/:orgId/monitors', monitorsRouter(deps, urlSafety));
+  app.use('/api/orgs/:orgId/alert-channels', alertChannelsRouter(deps, urlSafety));
   app.use('/api/orgs', orgsRouter(deps));
 
   app.use(notFoundHandler);

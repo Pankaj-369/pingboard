@@ -1,7 +1,14 @@
 // Small helpers that insert valid rows with sensible defaults, so a test only spells
 // out the fields it actually cares about: `await createMonitor({ orgId, intervalSeconds: 30 })`.
 import { randomUUID } from 'node:crypto';
-import { incidents, memberships, monitors, organizations, users } from '../src/db/schema.js';
+import {
+  alertChannels,
+  incidents,
+  memberships,
+  monitors,
+  organizations,
+  users,
+} from '../src/db/schema.js';
 import { testDb } from './db.js';
 
 type NewUser = typeof users.$inferInsert;
@@ -9,6 +16,7 @@ type NewOrganization = typeof organizations.$inferInsert;
 type NewMonitor = typeof monitors.$inferInsert;
 type NewMembership = typeof memberships.$inferInsert;
 type NewIncident = typeof incidents.$inferInsert;
+type NewAlertChannel = typeof alertChannels.$inferInsert;
 
 /** Short random suffix so emails and slugs never collide between tests. */
 const unique = () => randomUUID().slice(0, 8);
@@ -54,4 +62,18 @@ export async function createIncident(values: Partial<NewIncident> & { monitorId:
     .values({ cause: 'Timed out after 10000 ms', ...values })
     .returning();
   return incident!;
+}
+
+/** A webhook channel by default; pass `type: 'email', config: { to }` for email. */
+export async function createAlertChannel(values: Partial<NewAlertChannel> & { orgId: string }) {
+  const [channel] = await testDb
+    .insert(alertChannels)
+    .values({
+      type: 'webhook',
+      name: 'Ops webhook',
+      config: { url: 'https://hooks.example.com/abc', secret: 'whsec_factory' },
+      ...values,
+    })
+    .returning();
+  return channel!;
 }

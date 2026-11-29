@@ -4,6 +4,7 @@
 // network, and read the results from the dashboard.
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
+import { AppError } from './errors.js';
 
 /** Turns a hostname into the IP addresses it points to. Injectable so tests skip real DNS. */
 export type HostResolver = (hostname: string) => Promise<string[]>;
@@ -99,4 +100,10 @@ export async function checkUrlSafety(
     return { safe: false, reason: 'URL points to a private or internal network address' };
   }
   return { safe: true };
+}
+
+/** For API input: throws `400 UNSAFE_URL` unless the URL is safe to request. */
+export async function assertSafeUrl(url: string, options: UrlSafetyOptions): Promise<void> {
+  const result = await checkUrlSafety(url, options);
+  if (!result.safe) throw new AppError(400, 'UNSAFE_URL', result.reason);
 }

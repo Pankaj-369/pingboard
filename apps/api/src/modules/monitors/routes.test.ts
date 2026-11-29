@@ -1,16 +1,19 @@
 // Monitors API within one organisation: CRUD, pause/resume, validation, roles and the
 // SSRF guard. Isolation between organisations lives in tenant-isolation.test.ts.
+import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { authHeader, buildTestApp } from '../../../test/app.js';
-import { testChecksQueue } from '../../../test/db.js';
+import { testChecksQueue, testDb } from '../../../test/db.js';
 import {
+  createIncident,
   createMembership,
   createMonitor,
   createOrganization,
   createUser,
 } from '../../../test/factories.js';
 import type { ErrorBody } from '../../../test/types.js';
+import { incidents } from '../../db/schema.js';
 import type { MembershipRole } from '../../middleware/rbac.js';
 import type { Monitor } from './service.js';
 
@@ -246,6 +249,23 @@ describe('pause and resume', () => {
       status: 'pending',
       consecutiveFailures: 0,
     });
+  });
+
+  it('pausing a down monitor closes its open incident, so resuming starts clean', async () => {
+    const monitor = await createMonitor({ orgId, status: 'down', consecutiveFailures: 3 });
+    const old = await createIncident({
+      monitorId: monitor.id,
+      resolvedAt: new Date(Date.now() - 60_000),
+      startedAt: new Date(Date.now() - 120_000),
+    });
+    const open = await createIncident({ monitorId: monitor.id });
+
+    await request(app).post(`${base}/${monitor.id}/pause`).set(headers.owner).expect(200);
+
+    const [stillOld] = await testDb.select().from(incidents).where(eq(incidents.id, old.id));
+    const [closed] = await testDb.select().from(incidents).where(eq(incidents.id, open.id));
+    expect(closed!.resolvedAt).not.toBeNull();
+    expect(stillOld!.resolvedAt).toEqual(old.resolvedAt);
   });
 
   it('resuming a monitor that is not paused leaves its status alone', async () => {

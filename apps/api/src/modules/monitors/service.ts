@@ -4,6 +4,7 @@ import { monitors } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { checkUrlSafety, type UrlSafetyOptions } from '../../lib/url-safety.js';
 import type { MonitorScheduler } from '../../worker/scheduler.js';
+import { resolveOpenIncident } from '../incidents/service.js';
 import {
   monitorSettingsSchema,
   type CreateMonitorInput,
@@ -136,16 +137,29 @@ export async function deleteMonitor(
   await scheduler.unschedule(monitorId);
 }
 
+/**
+ * Pauses a monitor and closes its open incident, if any. A paused monitor isn't watched,
+ * so the incident can't be followed to a recovery; and resuming starts again from
+ * `pending`, where a success never resolves anything and a new outage would collide
+ * with the still-open incident (one open incident per monitor).
+ *
+ * The UPDATE locks the monitor row, so this waits for a check transaction in progress
+ * (which holds the same lock) and then sees any incident that check just opened.
+ */
 export async function pauseMonitor(
   { db, scheduler }: MonitorWriteDeps,
   orgId: string,
   monitorId: string,
 ): Promise<Monitor> {
-  const [monitor] = await db
-    .update(monitors)
-    .set({ isPaused: true, status: 'paused' })
-    .where(inOrg(orgId, monitorId))
-    .returning();
+  const monitor = await db.transaction(async (tx) => {
+    const [paused] = await tx
+      .update(monitors)
+      .set({ isPaused: true, status: 'paused' })
+      .where(inOrg(orgId, monitorId))
+      .returning();
+    if (paused) await resolveOpenIncident(tx, monitorId, new Date());
+    return paused;
+  });
   if (!monitor) throw monitorNotFound();
   await scheduler.unschedule(monitorId);
   return monitor;

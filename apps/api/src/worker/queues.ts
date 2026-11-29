@@ -22,3 +22,18 @@ export type ChecksQueue = Queue<CheckJobData, void>;
 export function createChecksQueue(connection: ConnectionOptions): ChecksQueue {
   return new Queue<CheckJobData, void>(CHECKS_QUEUE, { connection });
 }
+
+/** Alert deliveries (webhooks, emails). Separate from checks so a slow mail server never delays checks. */
+export const ALERTS_QUEUE = 'alerts';
+export const ALERT_JOB = 'alert';
+
+/** Like check jobs, an alert job carries only an id; the processor loads the rest. */
+export interface AlertJobData {
+  deliveryId: string;
+}
+
+export type AlertsQueue = Queue<AlertJobData, unknown>;
+
+export function createAlertsQueue(connection: ConnectionOptions): AlertsQueue {
+  return new Queue<AlertJobData, unknown>(ALERTS_QUEUE, { connection });
+}

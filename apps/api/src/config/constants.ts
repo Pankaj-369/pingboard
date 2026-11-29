@@ -30,3 +30,15 @@ export const API_SHUTDOWN_TIMEOUT_MS = 10_000;
  * again by BullMQ as a "stalled" job.
  */
 export const WORKER_SHUTDOWN_TIMEOUT_MS = 35_000;
+
+/**
+ * Alert retries: 5 attempts in total. BullMQ waits 2^(n-1) × delay after failure n:
+ * 30 s, 1 min, 2 min, 4 min, so a receiver gets about 7.5 minutes to come back.
+ */
+export const ALERT_RETRY = {
+  attempts: 5,
+  backoff: { type: 'exponential' as const, delay: 30_000 },
+};
+
+/** Alert deliveries one worker process sends at the same time. */
+export const ALERT_WORKER_CONCURRENCY = 5;

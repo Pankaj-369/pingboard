@@ -5,6 +5,11 @@ import { z } from 'zod';
 import type { Database, Transaction } from '../db/client.js';
 import { checks, monitors } from '../db/schema.js';
 import type { OrgEvent, OrgEventPublisher } from '../lib/org-events.js';
+import {
+  createAlertDeliveries,
+  type AlertEnqueuer,
+  type DeliveryRef,
+} from '../modules/alerts/deliveries.js';
 import { openIncident, resolveOpenIncident, type Incident } from '../modules/incidents/service.js';
 import { executeCheck, type CheckResult } from './check-executor.js';
 import { evaluateCheck, type IncidentEvent, type MonitorStatus } from './incident-state.js';
@@ -17,6 +22,7 @@ const checkJobDataSchema = z.object({ monitorId: z.uuid() });
 export interface CheckProcessorDeps {
   db: Database;
   events: OrgEventPublisher;
+  alerts: AlertEnqueuer;
 }
 
 export interface IncidentChange {
@@ -37,7 +43,7 @@ export type CheckOutcome =
   | { status: 'skipped'; monitorId: string; reason: SkipReason };
 
 export async function processCheck(
-  { db, events }: CheckProcessorDeps,
+  { db, events, alerts }: CheckProcessorDeps,
   data: CheckJobData,
 ): Promise<CheckOutcome> {
   const { monitorId } = checkJobDataSchema.parse(data);
@@ -67,8 +73,11 @@ export async function processCheck(
   const recorded = await db.transaction((tx) => recordCheck(tx, monitorId, checkedAt, result));
   if ('skipped' in recorded) return skipped(recorded.skipped);
 
-  // Publish only after the commit, so a listener never sees something that was rolled back.
+  // Only after the commit: a listener or an alert must never announce something that was
+  // rolled back. Neither call throws; a delivery that fails to queue stays pending in the
+  // database and is queued when the worker next starts.
   await events.publish(recorded.orgId, toOrgEvents(monitorId, recorded, checkedAt, result));
+  await alerts.enqueue(recorded.deliveries);
 
   return {
     status: 'checked',
@@ -81,7 +90,12 @@ export async function processCheck(
 
 type Recorded =
   | { skipped: SkipReason }
-  | { orgId: string; monitorStatus: MonitorStatus; incidentChanges: IncidentChange[] };
+  | {
+      orgId: string;
+      monitorStatus: MonitorStatus;
+      incidentChanges: IncidentChange[];
+      deliveries: DeliveryRef[];
+    };
 
 /**
  * Stores the check and applies the state machine, all in one transaction.
@@ -89,8 +103,8 @@ type Recorded =
  * `SELECT … FOR UPDATE` locks the monitor row until the transaction ends. A second
  * check of the same monitor (e.g. a retried job) waits here and then reads the state
  * this one wrote, so two checks can never both see "up, 2 failures" and both open an
- * incident. The monitor's state, its check row and the incident change are committed
- * together or not at all.
+ * incident. The monitor's state, its check row, the incident change and its alert
+ * deliveries are committed together or not at all.
  */
 async function recordCheck(
   tx: Transaction,
@@ -133,7 +147,9 @@ async function recordCheck(
     }
   }
 
-  return { orgId: state.orgId, monitorStatus: nextState.status, incidentChanges };
+  const deliveries = await createAlertDeliveries(tx, state.orgId, incidentChanges);
+
+  return { orgId: state.orgId, monitorStatus: nextState.status, incidentChanges, deliveries };
 }
 
 function toOrgEvents(

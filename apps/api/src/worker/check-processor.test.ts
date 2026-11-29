@@ -2,10 +2,11 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testDb, testPool } from '../../test/db.js';
-import { createMonitor, createOrganization } from '../../test/factories.js';
+import { createAlertChannel, createMonitor, createOrganization } from '../../test/factories.js';
 import { startTestServer, type TestServer } from '../../test/http-server.js';
-import { checks, incidents, monitors } from '../db/schema.js';
+import { alertDeliveries, checks, incidents, monitors } from '../db/schema.js';
 import type { OrgEvent, OrgEventPublisher } from '../lib/org-events.js';
+import type { AlertEnqueuer, DeliveryRef } from '../modules/alerts/deliveries.js';
 import { processCheck } from './check-processor.js';
 
 let server: TestServer;
@@ -19,7 +20,15 @@ const events: OrgEventPublisher = {
     return Promise.resolve();
   },
 };
-const deps = { db: testDb, events };
+/** Records the deliveries that would have been queued. */
+let queued: DeliveryRef[];
+const alerts: AlertEnqueuer = {
+  enqueue(deliveries) {
+    queued.push(...deliveries);
+    return Promise.resolve();
+  },
+};
+const deps = { db: testDb, events, alerts };
 
 beforeAll(async () => {
   server = await startTestServer();
@@ -28,6 +37,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   published = [];
+  queued = [];
 });
 
 afterAll(async () => {
@@ -242,6 +252,61 @@ async function sessionsWaitingForLock(): Promise<number> {
   );
   return rows[0]!.n;
 }
+
+describe('processCheck: alert deliveries', () => {
+  it('creates and queues one delivery per enabled channel when an incident opens and resolves', async () => {
+    const org = await createOrganization();
+    const webhook = await createAlertChannel({ orgId: org.id });
+    const email = await createAlertChannel({
+      orgId: org.id,
+      type: 'email',
+      config: { to: 'ops@example.com' },
+    });
+    await createAlertChannel({ orgId: org.id, name: 'Muted', enabled: false });
+    const monitor = await createMonitor({
+      orgId: org.id,
+      url: `${server.url}/status/500`,
+      failureThreshold: 1,
+    });
+
+    await processCheck(deps, { monitorId: monitor.id }); // opens
+    await processCheck(deps, { monitorId: monitor.id }); // still down: no new alerts
+    await pointAt(monitor.id, '/status/200');
+    await processCheck(deps, { monitorId: monitor.id }); // resolves
+
+    const [incident] = await incidentsFor(monitor.id);
+    const rows = await testDb
+      .select()
+      .from(alertDeliveries)
+      .where(eq(alertDeliveries.incidentId, incident!.id));
+    const summary = rows.map((r) => `${r.event}:${r.channelId}`).sort();
+    expect(summary).toEqual(
+      [
+        `opened:${webhook.id}`,
+        `opened:${email.id}`,
+        `resolved:${webhook.id}`,
+        `resolved:${email.id}`,
+      ].sort(),
+    );
+    expect(rows.every((r) => r.status === 'pending' && r.attempts === 0)).toBe(true);
+    // Every created delivery was queued, with its idempotency key as the job id.
+    expect(queued.map((d) => d.id).sort()).toEqual(rows.map((r) => r.id).sort());
+    expect(queued.map((d) => d.idempotencyKey)).toContain(`${incident!.id}_opened_${webhook.id}`);
+  });
+
+  it('queues nothing for an org without enabled channels', async () => {
+    const monitor = await createMonitor({
+      orgId,
+      url: `${server.url}/status/500`,
+      failureThreshold: 1,
+    });
+
+    await processCheck(deps, { monitorId: monitor.id });
+
+    expect(await incidentsFor(monitor.id)).toHaveLength(1);
+    expect(queued).toEqual([]);
+  });
+});
 
 describe('processCheck: live events', () => {
   it('publishes a check event with the new status to the monitor’s org', async () => {

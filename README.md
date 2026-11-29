@@ -80,6 +80,31 @@ access tokens. Generate a long random one for any real deployment.
 Non-members get `404` (the org's existence is not revealed); members without the required
 role get `403`.
 
+### Monitors
+
+All under `/api/orgs/:orgId/monitors`. Any member can read; admins and owners can write.
+
+| Endpoint                           | What it does                                       |
+| ---------------------------------- | -------------------------------------------------- |
+| `GET /`                            | List the org's monitors                            |
+| `POST /`                           | Create a monitor                                   |
+| `GET /:monitorId`                  | Get one monitor                                    |
+| `PATCH /:monitorId`                | Change any subset of the fields below              |
+| `DELETE /:monitorId`               | Delete a monitor (and its checks and incidents)    |
+| `POST /:monitorId/pause`, `resume` | Pause or resume checks; resuming resets to pending |
+
+Fields: `name`, `url` (http or https), `method` (`GET` or `HEAD`, default `GET`),
+`intervalSeconds` (30–3600, default 60), `timeoutMs` (1000–30000 and less than the interval,
+default 10000), `expectedStatus` (100–599, or `null` for any 2xx/3xx), `failureThreshold`
+(1–20, default 3), `isPublic` (show on the status page, default `false`).
+
+A monitor in another organisation returns `404`, exactly like one that doesn't exist.
+
+**SSRF guard:** a monitor's URL must resolve only to public IP addresses. Private, loopback
+and link-local targets (e.g. `localhost`, `10.x`, `169.254.169.254`) are refused with
+`400 UNSAFE_URL`. To monitor local services during development, set
+`ALLOW_PRIVATE_TARGETS=true` in `.env` (refused when `NODE_ENV=production`).
+
 ## Repository layout
 
 ```

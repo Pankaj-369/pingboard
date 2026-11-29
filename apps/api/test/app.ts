@@ -4,16 +4,29 @@ import type { Express } from 'express';
 import request, { type Response } from 'supertest';
 import { buildApp, type AppOptions } from '../src/app.js';
 import { REFRESH_COOKIE_NAME } from '../src/config/constants.js';
+import type { HostResolver } from '../src/lib/url-safety.js';
 import { signAccessToken } from '../src/modules/auth/access-token.js';
 import { testDb, testRedis } from './db.js';
 
 /** A generous auth rate limit, so tests that register many users don't hit it. */
 const TEST_AUTH_RATE_LIMIT = { limit: 10_000, windowMs: 60_000 };
 
+/**
+ * Fake DNS for the SSRF guard, so tests never depend on the network:
+ * "localhost" and "*.internal" resolve to private addresses, "*.invalid" fails,
+ * and every other name resolves to a public documentation address (TEST-NET-3).
+ */
+export const fakeResolveHost: HostResolver = (hostname) => {
+  if (hostname === 'localhost') return Promise.resolve(['127.0.0.1']);
+  if (hostname.endsWith('.internal')) return Promise.resolve(['10.0.0.7']);
+  if (hostname.endsWith('.invalid')) return Promise.reject(new Error('ENOTFOUND'));
+  return Promise.resolve(['203.0.113.10']);
+};
+
 export function buildTestApp(options: AppOptions = {}): Express {
   return buildApp(
     { db: testDb, redis: testRedis },
-    { authRateLimit: TEST_AUTH_RATE_LIMIT, ...options },
+    { authRateLimit: TEST_AUTH_RATE_LIMIT, resolveHost: fakeResolveHost, ...options },
   );
 }
 

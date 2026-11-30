@@ -10,6 +10,7 @@ import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import type { RateLimitOptions } from './middleware/rate-limit.js';
 import { requestLogger } from './middleware/request-logger.js';
 import { authRouter } from './modules/auth/routes.js';
+import { checksRouter } from './modules/checks/routes.js';
 import { eventsRouter } from './modules/events/routes.js';
 import { alertChannelsRouter } from './modules/alerts/routes.js';
 import type { Notifier } from './modules/alerts/notifier.js';
@@ -56,8 +57,10 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
 
   app.use(healthRouter(deps));
   app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
-  // Before the monitors router, which would otherwise see /monitors/:id/incidents first.
+  // Before the monitors router, which would otherwise see /monitors/:id/incidents (and
+  // /stats, /checks) first.
   app.use('/api/orgs/:orgId', incidentsRouter(deps));
+  app.use('/api/orgs/:orgId', checksRouter(deps));
   app.use('/api/orgs/:orgId/events', eventsRouter(deps, options.sseMaxAgeMs ?? SSE_MAX_AGE_MS));
   const urlSafety = {
     allowPrivate: env.ALLOW_PRIVATE_TARGETS,

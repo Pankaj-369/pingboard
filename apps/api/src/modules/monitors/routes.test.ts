@@ -2,9 +2,9 @@
 // SSRF guard. Isolation between organisations lives in tenant-isolation.test.ts.
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { authHeader, buildTestApp } from '../../../test/app.js';
-import { testChecksQueue, testDb } from '../../../test/db.js';
+import { testChecksQueue, testDb, testRedis } from '../../../test/db.js';
 import {
   createIncident,
   createMembership,
@@ -14,6 +14,7 @@ import {
 } from '../../../test/factories.js';
 import type { ErrorBody } from '../../../test/types.js';
 import { checks, incidents } from '../../db/schema.js';
+import { orgChannel } from '../../lib/org-events.js';
 import type { MembershipRole } from '../../middleware/rbac.js';
 import type { Monitor, MonitorWithStats } from './service.js';
 
@@ -355,5 +356,48 @@ describe('job schedulers (one per active monitor, in Redis)', () => {
     await request(app).post(base).set(headers.owner).send({ name: 'x', url: 'http://127.0.0.1' });
 
     expect(await testChecksQueue.getJobSchedulers()).toHaveLength(before);
+  });
+});
+
+describe('live events', () => {
+  // Listens on the org's channel like the SSE route does (subscribe mode needs its own connection).
+  const subscriber = testRedis.duplicate();
+  const received: { type: string; monitorId: string; monitor?: Monitor }[] = [];
+
+  beforeAll(async () => {
+    subscriber.on('message', (_channel: string, message: string) => {
+      received.push(JSON.parse(message) as (typeof received)[number]);
+    });
+    await subscriber.subscribe(orgChannel(orgId));
+  });
+
+  afterAll(async () => {
+    await subscriber.quit();
+  });
+
+  it('publishes monitor.paused with the updated monitor', async () => {
+    const monitor = await createMonitor({ orgId, name: 'Announced pause' });
+
+    await request(app).post(`${base}/${monitor.id}/pause`).set(headers.admin).expect(200);
+
+    await vi.waitFor(() =>
+      expect(received).toContainEqual(
+        expect.objectContaining({
+          type: 'monitor.paused',
+          monitorId: monitor.id,
+          monitor: expect.objectContaining({ isPaused: true, status: 'paused' }) as unknown,
+        }),
+      ),
+    );
+  });
+
+  it('publishes monitor.deleted', async () => {
+    const monitor = await createMonitor({ orgId, name: 'Announced delete' });
+
+    await request(app).delete(`${base}/${monitor.id}`).set(headers.admin).expect(204);
+
+    await vi.waitFor(() =>
+      expect(received).toContainEqual({ type: 'monitor.deleted', monitorId: monitor.id }),
+    );
   });
 });

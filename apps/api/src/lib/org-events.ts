@@ -1,9 +1,11 @@
 // Live events for an organisation's dashboard. The worker publishes them on the Redis
-// channel `org:<orgId>`; the API subscribes and streams them to browsers over SSE.
+// channel `org:<orgId>` (checks, incidents), and so does the API (monitor changes); the
+// API subscribes and streams them to browsers over SSE.
 // Pub/sub is fire-and-forget: a listener that isn't connected simply misses the event,
 // which is fine because the database stays the source of truth (a page reload catches up).
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
+import type { monitors } from '../db/schema.js';
 import type { MonitorStatus } from '../worker/incident-state.js';
 
 export const orgChannel = (orgId: string) => `org:${orgId}`;
@@ -32,7 +34,14 @@ export type OrgEvent =
       };
     }
   | { type: 'incident.opened'; monitorId: string; incident: IncidentPayload }
-  | { type: 'incident.resolved'; monitorId: string; incident: IncidentPayload };
+  | { type: 'incident.resolved'; monitorId: string; incident: IncidentPayload }
+  // Someone changed a monitor through the API: other tabs and members update without a refetch.
+  | {
+      type: 'monitor.created' | 'monitor.updated' | 'monitor.paused' | 'monitor.resumed';
+      monitorId: string;
+      monitor: typeof monitors.$inferSelect;
+    }
+  | { type: 'monitor.deleted'; monitorId: string };
 
 export interface OrgEventPublisher {
   /** Never throws: live updates are a nice-to-have and must not fail a stored check. */

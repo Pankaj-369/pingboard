@@ -3,7 +3,8 @@ import { PgTable } from 'drizzle-orm/pg-core';
 import { createDatabase } from '../src/db/client.js';
 import * as schema from '../src/db/schema.js';
 import nodemailer from 'nodemailer';
-import { createOrgEventSubscriber } from '../src/lib/org-events.js';
+import { pino } from 'pino';
+import { createOrgEventPublisher, createOrgEventSubscriber } from '../src/lib/org-events.js';
 import { createRedis } from '../src/lib/redis.js';
 import { createNotifier } from '../src/modules/alerts/notifier.js';
 import { createChecksQueue } from '../src/worker/queues.js';
@@ -20,6 +21,8 @@ export const testChecksQueue = createChecksQueue(testRedis);
 export const testScheduler = createMonitorScheduler(testChecksQueue);
 /** Live events for the SSE route, on a Redis connection of its own (subscribe mode). */
 export const testOrgEvents = createOrgEventSubscriber(createRedis(connections.redisUrl));
+/** Publishes to the test Redis, like the real API. */
+export const testEvents = createOrgEventPublisher(testRedis, pino({ level: 'silent' }));
 /** Real webhooks; emails go to nodemailer's JSON transport, which builds them but sends nothing. */
 export const testNotifier = createNotifier({
   mailer: nodemailer.createTransport({ jsonTransport: true }),

@@ -86,6 +86,36 @@ describe('monitors dashboard', () => {
     expect(listRequests(api)).toBe(1);
   });
 
+  it("applies another tab's or member's monitor changes without refetching", async () => {
+    const api = signedInApi([monitor()]);
+    const { openStream } = renderApp('/monitors', api);
+    await rowOf('Homepage');
+    await waitFor(() => expect(openStream()).toBeDefined());
+    const stream = openStream()!;
+    const { uptime24h: _u, avgResponseMs24h: _a, ...plain } = monitor();
+
+    stream.emit({
+      type: 'monitor.created',
+      monitorId: 'm2',
+      monitor: { ...plain, id: 'm2', name: 'API', status: 'pending' },
+    });
+    expect(await rowOf('API')).toBeInTheDocument();
+
+    stream.emit({
+      type: 'monitor.paused',
+      monitorId: 'm1',
+      monitor: { ...plain, isPaused: true, status: 'paused' },
+    });
+    const row = await rowOf('Homepage');
+    expect(await within(row).findByText('Paused')).toBeInTheDocument();
+    // The stats from the list are kept.
+    expect(within(row).getByText('99.5%')).toBeInTheDocument();
+
+    stream.emit({ type: 'monitor.deleted', monitorId: 'm2' });
+    await waitFor(() => expect(screen.queryByText('API')).not.toBeInTheDocument());
+    expect(listRequests(api)).toBe(1);
+  });
+
   it('adds a monitor through the form and reloads the list', async () => {
     const api = signedInApi([]);
     api.handlers['POST /api/orgs/o1/monitors'] = () => json(201, { monitor: monitor() });

@@ -2,6 +2,7 @@ import { and, asc, eq, getTableColumns, gt, sql } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { checks, monitors } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+import type { OrgEventPublisher } from '../../lib/org-events.js';
 import { assertSafeUrl, type UrlSafetyOptions } from '../../lib/url-safety.js';
 import type { MonitorScheduler } from '../../worker/scheduler.js';
 import { resolveOpenIncident } from '../incidents/service.js';
@@ -29,11 +30,15 @@ export type MonitorWithStats = Monitor & {
  * The DB write happens first and the scheduler call second. If Redis fails in between,
  * the request errors but the DB change stands; the worker's startup sync repairs the
  * schedulers from the database, which is the source of truth.
+ *
+ * Each change is also announced as a live event right after the DB write (the publisher
+ * never throws), so other tabs and members see it without refetching.
  */
 export interface MonitorWriteDeps {
   db: Database;
   scheduler: MonitorScheduler;
   urlSafety: UrlSafetyOptions;
+  events: OrgEventPublisher;
 }
 
 // Tenant isolation: every query below filters on BOTH the monitor id and the org id
@@ -86,7 +91,7 @@ export async function getMonitor(db: Database, orgId: string, monitorId: string)
 }
 
 export async function createMonitor(
-  { db, scheduler, urlSafety }: MonitorWriteDeps,
+  { db, scheduler, urlSafety, events }: MonitorWriteDeps,
   orgId: string,
   input: CreateMonitorInput,
 ): Promise<Monitor> {
@@ -95,6 +100,9 @@ export async function createMonitor(
     .insert(monitors)
     .values({ ...input, orgId })
     .returning();
+  await events.publish(orgId, [
+    { type: 'monitor.created', monitorId: monitor!.id, monitor: monitor! },
+  ]);
   await scheduler.schedule(monitor!);
   return monitor!;
 }
@@ -129,7 +137,7 @@ function settingsOf(monitor: Monitor): MonitorSettings {
  * timeout is rejected with a 400 instead of failing the DB check constraint.
  */
 export async function updateMonitor(
-  { db, scheduler, urlSafety }: MonitorWriteDeps,
+  { db, scheduler, urlSafety, events }: MonitorWriteDeps,
   orgId: string,
   monitorId: string,
   patch: UpdateMonitorInput,
@@ -147,6 +155,7 @@ export async function updateMonitor(
     .returning();
   // Deleted between the read and the write.
   if (!monitor) throw monitorNotFound();
+  await events.publish(orgId, [{ type: 'monitor.updated', monitorId, monitor }]);
 
   // Only the interval lives in the scheduler; every other field is read from the DB at
   // check time. Re-upserting on every rename would also push the next check back.
@@ -155,7 +164,7 @@ export async function updateMonitor(
 }
 
 export async function deleteMonitor(
-  { db, scheduler }: MonitorWriteDeps,
+  { db, scheduler, events }: MonitorWriteDeps,
   orgId: string,
   monitorId: string,
 ): Promise<void> {
@@ -164,6 +173,7 @@ export async function deleteMonitor(
     .where(inOrg(orgId, monitorId))
     .returning({ id: monitors.id });
   if (deleted.length === 0) throw monitorNotFound();
+  await events.publish(orgId, [{ type: 'monitor.deleted', monitorId }]);
   await scheduler.unschedule(monitorId);
 }
 
@@ -177,7 +187,7 @@ export async function deleteMonitor(
  * (which holds the same lock) and then sees any incident that check just opened.
  */
 export async function pauseMonitor(
-  { db, scheduler }: MonitorWriteDeps,
+  { db, scheduler, events }: MonitorWriteDeps,
   orgId: string,
   monitorId: string,
 ): Promise<Monitor> {
@@ -191,6 +201,7 @@ export async function pauseMonitor(
     return paused;
   });
   if (!monitor) throw monitorNotFound();
+  await events.publish(orgId, [{ type: 'monitor.paused', monitorId, monitor }]);
   await scheduler.unschedule(monitorId);
   return monitor;
 }
@@ -201,7 +212,7 @@ export async function pauseMonitor(
  * isn't paused changes nothing, so a double click can't wipe a real `up`/`down` status.
  */
 export async function resumeMonitor(
-  { db, scheduler }: MonitorWriteDeps,
+  { db, scheduler, events }: MonitorWriteDeps,
   orgId: string,
   monitorId: string,
 ): Promise<Monitor> {
@@ -213,6 +224,7 @@ export async function resumeMonitor(
   // Not paused (or not found): nothing changed, so leave the schedule alone too.
   if (!resumed) return getMonitor(db, orgId, monitorId);
 
+  await events.publish(orgId, [{ type: 'monitor.resumed', monitorId, monitor: resumed }]);
   await scheduler.schedule(resumed);
   return resumed;
 }

@@ -15,38 +15,40 @@ import { MonitorTable } from '../monitors/MonitorTable';
 type OpenDialog =
   { kind: 'add' } | { kind: 'edit'; monitor: Monitor } | { kind: 'delete'; monitor: Monitor };
 
-/** The dashboard. Live status changes arrive through useOrgEvents in the layout. */
+/**
+ * The dashboard. Live status changes arrive through useOrgEvents in the layout.
+ *
+ * One component whatever the loading state, so the heading is the same element before and
+ * after the organisation loads (swapping it would make screen readers and tests lose it).
+ */
 export function MonitorsPage() {
   const org = useCurrentOrg();
-
   return (
     <section>
-      {org ? (
-        <Monitors org={org} />
-      ) : (
-        <h1 className="text-2xl font-semibold text-zinc-900">Monitors</h1>
-      )}
+      <Monitors org={org} />
     </section>
   );
 }
 
-function Monitors({ org }: { org: Organization }) {
+function Monitors({ org }: { org: Organization | undefined }) {
   const client = useApi();
   const queryClient = useQueryClient();
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
-  const canEdit = org.role !== 'member';
+  const orgId = org?.id ?? '';
+  const canEdit = org !== undefined && org.role !== 'member';
 
   const monitors = useQuery({
-    queryKey: monitorsQueryKey(org.id),
-    queryFn: () => monitorsApi.list(client, org.id),
+    queryKey: monitorsQueryKey(orgId),
+    queryFn: () => monitorsApi.list(client, orgId),
+    enabled: org !== undefined,
   });
 
   const togglePause = useMutation({
     mutationFn: (monitor: Monitor) =>
       monitor.isPaused
-        ? monitorsApi.resume(client, org.id, monitor.id)
-        : monitorsApi.pause(client, org.id, monitor.id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: monitorsQueryKey(org.id) }),
+        ? monitorsApi.resume(client, orgId, monitor.id)
+        : monitorsApi.pause(client, orgId, monitor.id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: monitorsQueryKey(orgId) }),
   });
 
   const closeDialog = () => setDialog(null);
@@ -94,12 +96,12 @@ function Monitors({ org }: { org: Organization }) {
         )}
       </div>
 
-      {dialog?.kind === 'add' && <MonitorFormDialog orgId={org.id} onClose={closeDialog} />}
+      {dialog?.kind === 'add' && <MonitorFormDialog orgId={orgId} onClose={closeDialog} />}
       {dialog?.kind === 'edit' && (
-        <MonitorFormDialog orgId={org.id} monitor={dialog.monitor} onClose={closeDialog} />
+        <MonitorFormDialog orgId={orgId} monitor={dialog.monitor} onClose={closeDialog} />
       )}
       {dialog?.kind === 'delete' && (
-        <DeleteMonitorDialog orgId={org.id} monitor={dialog.monitor} onClose={closeDialog} />
+        <DeleteMonitorDialog orgId={orgId} monitor={dialog.monitor} onClose={closeDialog} />
       )}
     </>
   );

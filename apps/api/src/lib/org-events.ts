@@ -79,36 +79,57 @@ export interface OrgEventSubscriber {
  * ioredis re-subscribes by itself after a reconnect.
  */
 export function createOrgEventSubscriber(redis: Redis): OrgEventSubscriber {
-  const listenersByChannel = new Map<string, Set<OrgEventListener>>();
+  /** Per channel: its open streams, and the SUBSCRIBE they all wait for. */
+  const channels = new Map<
+    string,
+    { listeners: Set<OrgEventListener>; subscribed: Promise<unknown> }
+  >();
 
   redis.on('message', (channel: string, message: string) => {
-    listenersByChannel.get(channel)?.forEach((listener) => listener.send(message));
+    channels.get(channel)?.listeners.forEach((listener) => listener.send(message));
   });
 
-  return {
-    async subscribe(orgId, listener) {
-      const channel = orgChannel(orgId);
-      let listeners = listenersByChannel.get(channel);
-      if (!listeners) {
-        listeners = new Set();
-        listenersByChannel.set(channel, listeners);
-        await redis.subscribe(channel);
-      }
-      listeners.add(listener);
-
-      return async () => {
-        listeners.delete(listener);
-        // The last stream for this org closed. (After endAll the map is already empty.)
-        if (listeners.size === 0 && listenersByChannel.get(channel) === listeners) {
-          listenersByChannel.delete(channel);
-          await redis.unsubscribe(channel);
-        }
+  async function subscribe(orgId: string, listener: OrgEventListener) {
+    const channel = orgChannel(orgId);
+    let entry = channels.get(channel);
+    if (!entry) {
+      const created = {
+        listeners: new Set<OrgEventListener>(),
+        subscribed: redis.subscribe(channel),
       };
-    },
+      channels.set(channel, created);
+      // A failed SUBSCRIBE must not stay in the map, or every later stream for this org
+      // would think the channel is subscribed. Removed before the awaiting callers resume,
+      // so the next stream tries again.
+      created.subscribed.catch(() => {
+        if (channels.get(channel) === created) channels.delete(channel);
+      });
+      entry = created;
+    }
+
+    // Everyone waiting on a failed SUBSCRIBE gets the error; no listener is registered.
+    await entry.subscribed;
+    // The last stream unsubscribed while we waited: start over with a new SUBSCRIBE.
+    if (channels.get(channel) !== entry) return subscribe(orgId, listener);
+    const { listeners } = entry;
+    listeners.add(listener);
+
+    return async () => {
+      listeners.delete(listener);
+      // The last stream for this org closed. (After endAll the map is already empty.)
+      if (listeners.size === 0 && channels.get(channel) === entry) {
+        channels.delete(channel);
+        await redis.unsubscribe(channel);
+      }
+    };
+  }
+
+  return {
+    subscribe,
 
     endAll() {
-      const all = [...listenersByChannel.values()].flatMap((listeners) => [...listeners]);
-      listenersByChannel.clear();
+      const all = [...channels.values()].flatMap(({ listeners }) => [...listeners]);
+      channels.clear();
       all.forEach((listener) => listener.end());
     },
 

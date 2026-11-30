@@ -100,4 +100,27 @@ describe('createOrgEventSubscriber', () => {
 
     expect(a.listener.ended).toBe(true);
   });
+
+  it('retries SUBSCRIBE for the next stream after one fails', async () => {
+    // A Redis stand-in whose first SUBSCRIBE fails.
+    let onMessage: (channel: string, message: string) => void = () => {};
+    const redis = {
+      on: (_event: string, handler: typeof onMessage) => {
+        onMessage = handler;
+      },
+      subscribe: vi.fn().mockRejectedValueOnce(new Error('Redis down')).mockResolvedValue(1),
+      unsubscribe: vi.fn().mockResolvedValue(0),
+    };
+    const flaky = createOrgEventSubscriber(redis as never);
+    const first = recordingListener();
+    const second = recordingListener();
+
+    await expect(flaky.subscribe(hubOrg, first.listener)).rejects.toThrow('Redis down');
+    await flaky.subscribe(hubOrg, second.listener);
+    onMessage(orgChannel(hubOrg), '{"n":2}');
+
+    expect(redis.subscribe).toHaveBeenCalledTimes(2);
+    expect(first.messages).toEqual([]);
+    expect(second.messages).toEqual(['{"n":2}']);
+  });
 });

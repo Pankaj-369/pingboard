@@ -1,7 +1,7 @@
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import type { Redis } from 'ioredis';
-import { AUTH_RATE_LIMIT, SSE_MAX_AGE_MS } from './config/constants.js';
+import { AUTH_RATE_LIMIT, PUBLIC_RATE_LIMIT, SSE_MAX_AGE_MS } from './config/constants.js';
 import { env } from './config/env.js';
 import type { Database } from './db/client.js';
 import type { OrgEventPublisher, OrgEventSubscriber } from './lib/org-events.js';
@@ -18,6 +18,7 @@ import { healthRouter } from './modules/health/routes.js';
 import { incidentsRouter } from './modules/incidents/routes.js';
 import { monitorsRouter } from './modules/monitors/routes.js';
 import { orgsRouter } from './modules/orgs/routes.js';
+import { statusRouter } from './modules/status/routes.js';
 import type { MonitorScheduler } from './worker/scheduler.js';
 
 /** Connections the app needs. Passed in, so tests can supply their own. */
@@ -37,6 +38,8 @@ export interface AppDeps {
 /** Settings tests may override, e.g. a tiny rate limit to test the 429 path. */
 export interface AppOptions {
   authRateLimit?: RateLimitOptions;
+  /** Per-IP limit for the public status page. */
+  publicRateLimit?: RateLimitOptions;
   /** DNS lookup for the SSRF guard. Tests pass a fake one so they never use real DNS. */
   resolveHost?: HostResolver;
   /** How long a live-events stream may stay open. Tests use a short one. */
@@ -57,6 +60,7 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
 
   app.use(healthRouter(deps));
   app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
+  app.use('/api/public/status', statusRouter(deps, options.publicRateLimit ?? PUBLIC_RATE_LIMIT));
   // Before the monitors router, which would otherwise see /monitors/:id/incidents (and
   // /stats, /checks) first.
   app.use('/api/orgs/:orgId', incidentsRouter(deps));

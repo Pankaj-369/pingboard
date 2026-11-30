@@ -10,6 +10,8 @@ import { testDb, testEvents, testNotifier, testOrgEvents, testRedis, testSchedul
 
 /** A generous auth rate limit, so tests that register many users don't hit it. */
 const TEST_AUTH_RATE_LIMIT = { limit: 10_000, windowMs: 60_000 };
+/** Likewise for the public status page; its own test passes a tiny one. */
+const TEST_PUBLIC_RATE_LIMIT = { limit: 10_000, windowMs: 60_000 };
 
 /**
  * Fake DNS for the SSRF guard, so tests never depend on the network:
@@ -33,7 +35,12 @@ export function buildTestApp(options: AppOptions = {}): Express {
       orgEvents: testOrgEvents,
       events: testEvents,
     },
-    { authRateLimit: TEST_AUTH_RATE_LIMIT, resolveHost: fakeResolveHost, ...options },
+    {
+      authRateLimit: TEST_AUTH_RATE_LIMIT,
+      publicRateLimit: TEST_PUBLIC_RATE_LIMIT,
+      resolveHost: fakeResolveHost,
+      ...options,
+    },
   );
 }
 

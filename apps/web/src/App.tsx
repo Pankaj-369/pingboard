@@ -15,6 +15,11 @@ import { FullPageSpinner } from './components/Spinner';
 const MonitorDetailPage = lazy(() =>
   import('./pages/MonitorDetailPage').then((module) => ({ default: module.MonitorDetailPage })),
 );
+// The public status page is often the only page a visitor opens: it shouldn't download the
+// signed-in app's pages, and they shouldn't download it.
+const StatusPage = lazy(() =>
+  import('./pages/StatusPage').then((module) => ({ default: module.StatusPage })),
+);
 
 export function App() {
   return (
@@ -40,6 +45,16 @@ export function App() {
           <Route path="/settings" element={<SettingsPage />} />
         </Route>
       </Route>
+
+      {/* Public: no login, outside the route guards. */}
+      <Route
+        path="/status/:slug"
+        element={
+          <Suspense fallback={<FullPageSpinner />}>
+            <StatusPage />
+          </Suspense>
+        }
+      />
 
       <Route path="*" element={<NotFoundPage />} />
     </Routes>

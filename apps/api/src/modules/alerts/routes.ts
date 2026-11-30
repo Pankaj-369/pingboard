@@ -7,6 +7,7 @@ import { createRequireRole, getMembership, ROLES } from '../../middleware/rbac.j
 import {
   alertChannelParamsSchema,
   createAlertChannelSchema,
+  listDeliveriesQuerySchema,
   updateAlertChannelSchema,
 } from './schemas.js';
 import * as alertService from './service.js';
@@ -65,6 +66,18 @@ export function alertChannelsRouter(
   router.post('/:channelId/test', canWrite, async (req, res) => {
     await alertService.sendTestNotification({ db, notifier }, orgIdOf(req), channelIdOf(req));
     res.json({ delivered: true });
+  });
+
+  return router;
+}
+
+/** Mounted at /api/orgs/:orgId/alert-deliveries. Recent deliveries, for any member. */
+export function alertDeliveriesRouter({ db }: AppDeps): Router {
+  const router = Router({ mergeParams: true });
+
+  router.get('/', requireAuth, createRequireRole(db)(...ROLES.anyMember), async (req, res) => {
+    const { limit } = listDeliveriesQuerySchema.parse(req.query);
+    res.json({ deliveries: await alertService.listRecentDeliveries(db, orgIdOf(req), limit) });
   });
 
   return router;

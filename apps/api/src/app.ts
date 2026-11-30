@@ -12,7 +12,7 @@ import { requestLogger } from './middleware/request-logger.js';
 import { authRouter } from './modules/auth/routes.js';
 import { checksRouter } from './modules/checks/routes.js';
 import { eventsRouter } from './modules/events/routes.js';
-import { alertChannelsRouter } from './modules/alerts/routes.js';
+import { alertChannelsRouter, alertDeliveriesRouter } from './modules/alerts/routes.js';
 import type { Notifier } from './modules/alerts/notifier.js';
 import { healthRouter } from './modules/health/routes.js';
 import { incidentsRouter } from './modules/incidents/routes.js';
@@ -68,6 +68,7 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
   };
   app.use('/api/orgs/:orgId/monitors', monitorsRouter(deps, urlSafety));
   app.use('/api/orgs/:orgId/alert-channels', alertChannelsRouter(deps, urlSafety));
+  app.use('/api/orgs/:orgId/alert-deliveries', alertDeliveriesRouter(deps));
   app.use('/api/orgs', orgsRouter(deps));
 
   app.use(notFoundHandler);

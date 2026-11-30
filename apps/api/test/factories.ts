@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   alertChannels,
+  alertDeliveries,
   incidents,
   memberships,
   monitors,
@@ -17,6 +18,7 @@ type NewMonitor = typeof monitors.$inferInsert;
 type NewMembership = typeof memberships.$inferInsert;
 type NewIncident = typeof incidents.$inferInsert;
 type NewAlertChannel = typeof alertChannels.$inferInsert;
+type NewAlertDelivery = typeof alertDeliveries.$inferInsert;
 
 /** Short random suffix so emails and slugs never collide between tests. */
 const unique = () => randomUUID().slice(0, 8);
@@ -76,4 +78,18 @@ export async function createAlertChannel(values: Partial<NewAlertChannel> & { or
     })
     .returning();
   return channel!;
+}
+
+export async function createAlertDelivery(
+  values: Partial<NewAlertDelivery> & { channelId: string; incidentId: string },
+) {
+  const [delivery] = await testDb
+    .insert(alertDeliveries)
+    .values({
+      event: 'opened',
+      idempotencyKey: `${values.incidentId}_${values.event ?? 'opened'}_${values.channelId}`,
+      ...values,
+    })
+    .returning();
+  return delivery!;
 }

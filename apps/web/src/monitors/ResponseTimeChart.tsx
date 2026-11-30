@@ -24,6 +24,24 @@ function tickFormatter(range: StatsRange) {
   return (time: number) => new Date(time).toLocaleString('en-GB', options);
 }
 
+/** Days between date ticks: every day for a week, every 5 days for a month. */
+const DAYS_PER_TICK: Partial<Record<StatsRange, number>> = { '7d': 1, '30d': 5 };
+
+/**
+ * Tick positions for the date ranges: local midnights, so each date label appears once.
+ * Left to Recharts, ticks land every ~12 hours and the same date shows twice. Undefined for
+ * 24 h, where Recharts' automatic time ticks are fine.
+ */
+export function dayTicks(start: number, end: number, range: StatsRange): number[] | undefined {
+  const step = DAYS_PER_TICK[range];
+  if (!step) return undefined;
+  const ticks: number[] = [];
+  const day = new Date(start);
+  day.setHours(24, 0, 0, 0); // the first midnight after the start
+  for (; day.getTime() <= end; day.setDate(day.getDate() + step)) ticks.push(day.getTime());
+  return ticks;
+}
+
 interface ChartRow {
   time: number;
   avgResponseMs: number | null;
@@ -88,6 +106,7 @@ export function ResponseTimeChart({ points, range }: { points: SeriesPoint[]; ra
             type="number"
             scale="time"
             domain={['dataMin', 'dataMax']}
+            ticks={dayTicks(rows[0]!.time, rows.at(-1)!.time, range)}
             tickFormatter={tickFormatter(range)}
             tick={{ fill: AXIS_TEXT, fontSize: 12 }}
             tickLine={false}

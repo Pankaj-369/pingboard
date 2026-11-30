@@ -39,8 +39,51 @@ export type MonitorInput = Pick<
   | 'isPublic'
 >;
 
-/** The cache key of an org's monitor list, shared by the page and the live updates. */
+export type StatsRange = '24h' | '7d' | '30d';
+
+/** A number per window; null when there were no checks in it. */
+export type WindowStats = Record<StatsRange, number | null>;
+
+export interface SeriesPoint {
+  /** Start of the bucket (ISO). */
+  bucket: string;
+  avgResponseMs: number | null;
+  checks: number;
+  failures: number;
+}
+
+export interface MonitorStats {
+  uptime: WindowStats;
+  avgResponseMs: WindowStats;
+  /** `bucket` is the bucket length as Postgres writes it, e.g. "15 minutes". */
+  series: { range: StatsRange; bucket: string; points: SeriesPoint[] };
+}
+
+export interface Check {
+  /** Missing on checks that arrived as live events. */
+  id?: number;
+  checkedAt: string;
+  ok: boolean;
+  statusCode: number | null;
+  responseTimeMs: number | null;
+  error: string | null;
+}
+
+export interface Incident {
+  id: string;
+  monitorId: string;
+  startedAt: string;
+  /** null while the incident is open. */
+  resolvedAt: string | null;
+  cause: string | null;
+}
+
+// Cache keys. Everything about one monitor sits under the org's list key, so invalidating
+// the list (after a pause, an edit, …) refreshes an open monitor page as well.
 export const monitorsQueryKey = (orgId: string) => ['monitors', orgId] as const;
+export const monitorQueryKey = (orgId: string, id: string) => ['monitors', orgId, id] as const;
+export const monitorPartKey = (orgId: string, id: string, part: 'stats' | 'checks' | 'incidents') =>
+  ['monitors', orgId, id, part] as const;
 
 const base = (orgId: string) => `/api/orgs/${orgId}/monitors`;
 
@@ -53,6 +96,18 @@ export const monitorsApi = {
 
   update: (client: ApiClient, orgId: string, id: string, input: MonitorInput) =>
     client.request<{ monitor: Monitor }>(`${base(orgId)}/${id}`, { method: 'PATCH', body: input }),
+
+  get: async (client: ApiClient, orgId: string, id: string) =>
+    (await client.request<{ monitor: Monitor }>(`${base(orgId)}/${id}`)).monitor,
+
+  stats: (client: ApiClient, orgId: string, id: string, range: StatsRange) =>
+    client.request<MonitorStats>(`${base(orgId)}/${id}/stats?range=${range}`),
+
+  checks: async (client: ApiClient, orgId: string, id: string) =>
+    (await client.request<{ checks: Check[] }>(`${base(orgId)}/${id}/checks`)).checks,
+
+  incidents: async (client: ApiClient, orgId: string, id: string) =>
+    (await client.request<{ incidents: Incident[] }>(`${base(orgId)}/${id}/incidents`)).incidents,
 
   remove: (client: ApiClient, orgId: string, id: string) =>
     client.request<void>(`${base(orgId)}/${id}`, { method: 'DELETE' }),

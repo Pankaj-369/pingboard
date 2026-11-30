@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatResponseTime, formatTimeAgo, formatUptime } from './format';
+import { formatDuration, formatResponseTime, formatTimeAgo, formatUptime } from './format';
 
 describe('formatUptime', () => {
   it('drops trailing zeros and shows a dash without data', () => {
@@ -29,5 +29,15 @@ describe('formatTimeAgo', () => {
     expect(formatTimeAgo(ago(3 * 3600), now)).toBe('3 hours ago');
     expect(formatTimeAgo(ago(2 * 86400), now)).toBe('2 days ago');
     expect(formatTimeAgo(null, now)).toBe('Never');
+  });
+});
+
+describe('formatDuration', () => {
+  it('uses the two largest units', () => {
+    expect(formatDuration(45_000)).toBe('45s');
+    expect(formatDuration(12 * 60_000)).toBe('12m');
+    expect(formatDuration(3 * 3600_000 + 5 * 60_000)).toBe('3h 5m');
+    expect(formatDuration(2 * 3600_000)).toBe('2h');
+    expect(formatDuration(2 * 86400_000 + 4 * 3600_000)).toBe('2d 4h');
   });
 });

@@ -4,7 +4,7 @@ import type { Redis } from 'ioredis';
 import { AUTH_RATE_LIMIT, SSE_MAX_AGE_MS } from './config/constants.js';
 import { env } from './config/env.js';
 import type { Database } from './db/client.js';
-import type { OrgEventSubscriber } from './lib/org-events.js';
+import type { OrgEventPublisher, OrgEventSubscriber } from './lib/org-events.js';
 import type { HostResolver } from './lib/url-safety.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import type { RateLimitOptions } from './middleware/rate-limit.js';
@@ -29,6 +29,8 @@ export interface AppDeps {
   notifier: Notifier;
   /** Live org events from Redis, for the SSE stream. */
   orgEvents: OrgEventSubscriber;
+  /** Announces monitor changes on the same channel. */
+  events: OrgEventPublisher;
 }
 
 /** Settings tests may override, e.g. a tiny rate limit to test the 429 path. */

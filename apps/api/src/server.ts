@@ -4,7 +4,7 @@ import { env } from './config/env.js';
 import { createDatabase } from './db/client.js';
 import { logger } from './lib/logger.js';
 import { createMailer, createNotifier } from './modules/alerts/notifier.js';
-import { createOrgEventSubscriber } from './lib/org-events.js';
+import { createOrgEventPublisher, createOrgEventSubscriber } from './lib/org-events.js';
 import { createRedis } from './lib/redis.js';
 import { registerShutdown } from './lib/shutdown.js';
 import { createChecksQueue } from './worker/queues.js';
@@ -22,9 +22,14 @@ const notifier = createNotifier({ mailer: createMailer(env, logger), from: env.S
 // Subscribe mode blocks other commands on a connection, so live events get their own.
 const orgEvents = createOrgEventSubscriber(createRedis(env.REDIS_URL));
 
-const server = buildApp({ db, redis, scheduler, notifier, orgEvents }).listen(env.PORT, () => {
-  logger.info({ port: env.PORT, env: env.NODE_ENV }, 'API listening');
-});
+const events = createOrgEventPublisher(redis, logger);
+
+const server = buildApp({ db, redis, scheduler, notifier, orgEvents, events }).listen(
+  env.PORT,
+  () => {
+    logger.info({ port: env.PORT, env: env.NODE_ENV }, 'API listening');
+  },
+);
 
 // Docker sends SIGTERM on stop: stop accepting requests, let in-flight ones finish,
 // then close connections. The queue goes before Redis because it uses that connection.

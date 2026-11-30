@@ -27,9 +27,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // the client's single-flight refresh turns that into one request.
   useEffect(() => {
     let active = true;
-    void client.refresh().then((session) => {
-      if (active) setState(session ? signedIn(session) : { status: 'anonymous' });
-    });
+    // If the server can't be reached there's no session to show either: go to login.
+    void client.refresh().then(
+      (session) => {
+        if (active) setState(session ? signedIn(session) : { status: 'anonymous' });
+      },
+      () => {
+        if (active) setState({ status: 'anonymous' });
+      },
+    );
     return () => {
       active = false;
     };

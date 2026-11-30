@@ -75,6 +75,27 @@ describe('createApiClient', () => {
     expect(client.hasAccessToken()).toBe(false);
   });
 
+  it.each([
+    ['cannot be reached', () => Promise.reject(new TypeError('Failed to fetch'))],
+    [
+      'fails with a 5xx',
+      () => Promise.resolve(json(503, { error: { code: 'X', message: 'Down' } })),
+    ],
+  ])('keeps the session when the refresh endpoint %s', async (_case, refreshResponse) => {
+    const onSessionExpired = vi.fn();
+    const fetch = vi.fn((path: string) =>
+      path === '/api/auth/refresh' ? refreshResponse() : Promise.resolve(unauthenticated()),
+    );
+    const client = createApiClient({ fetch: fetch as unknown as typeof globalThis.fetch });
+    client.onSessionExpired(onSessionExpired);
+    client.setAccessToken('expired');
+
+    await expect(client.request('/api/auth/me')).rejects.toBeInstanceOf(ApiError);
+    await expect(client.refresh()).rejects.toBeInstanceOf(ApiError);
+    expect(onSessionExpired).not.toHaveBeenCalled();
+    expect(client.hasAccessToken()).toBe(true);
+  });
+
   it('retries only once: a second 401 is returned as an error, not refreshed again', async () => {
     const api = fakeApi({
       'GET /api/auth/me': [unauthenticated, unauthenticated],
@@ -108,6 +129,40 @@ describe('createApiClient', () => {
 
     expect(results).toEqual(['monitors', 'incidents']);
     expect(api.calls.filter((c) => c.route === 'POST /api/auth/refresh')).toHaveLength(1);
+  });
+
+  it('makes refreshes in different tabs take turns through the shared lock', async () => {
+    // A minimal Web Locks stand-in: one holder at a time, in request order.
+    let queue: Promise<unknown> = Promise.resolve();
+    const locks = {
+      request: (_name: string, task: () => Promise<unknown>) => {
+        const run = queue.then(task);
+        queue = run.catch(() => {});
+        return run;
+      },
+    } as unknown as Pick<LockManager, 'request'>;
+
+    // Every refresh request stays open until the test answers it.
+    const pending: (() => void)[] = [];
+    const fetch = (() =>
+      new Promise<Response>((resolve) => {
+        const n = pending.length + 1;
+        pending.push(() => resolve(json(200, session(`token-${n}`))));
+      })) as unknown as typeof globalThis.fetch;
+    const tabA = createApiClient({ fetch, locks });
+    const tabB = createApiClient({ fetch, locks });
+
+    const refreshA = tabA.refresh();
+    const refreshB = tabB.refresh();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(pending).toHaveLength(1); // tab B waits for tab A's lock
+
+    pending[0]!();
+    await expect(refreshA).resolves.toMatchObject({ accessToken: 'token-1' });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    pending[1]!();
+    await expect(refreshB).resolves.toMatchObject({ accessToken: 'token-2' });
   });
 
   it('never refreshes for a failed login (a 401 there means a wrong password)', async () => {

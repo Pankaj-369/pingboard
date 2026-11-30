@@ -111,6 +111,26 @@ and link-local targets (e.g. `localhost`, `10.x`, `169.254.169.254`) are refused
 `400 UNSAFE_URL`. To monitor local services during development, set
 `ALLOW_PRIVATE_TARGETS=true` in `.env` (refused when `NODE_ENV=production`).
 
+### Monitor stats and checks
+
+Any member can read these; an unknown monitor (or another org's) returns `404`.
+
+| Endpoint                                                 | What it does                          |
+| -------------------------------------------------------- | ------------------------------------- |
+| `GET /api/orgs/:orgId/monitors/:monitorId/stats?range=…` | Uptime figures and the response chart |
+| `GET /api/orgs/:orgId/monitors/:monitorId/checks`        | The latest checks, newest first       |
+
+`stats` takes `range=24h|7d|30d` (default `24h`) and returns:
+
+- `uptime` and `avgResponseMs`, each for `24h`, `7d` and `30d` (`null` without checks), from
+  one scan using aggregate `filter (where …)` clauses
+- `series`: the range cut into buckets in SQL with `date_bin` (24 h → 15 minutes,
+  7 d → 2 hours, 30 d → 6 hours). Each point has `bucket` (start time), `avgResponseMs`,
+  `checks` and `failures`. Buckets are aligned to the clock, and empty ones are included
+  (via `generate_series`) so a chart shows a gap instead of a line across missing data.
+
+`checks` takes `limit` (1–100, default 50).
+
 ### Live events
 
 A Server-Sent Events stream of the org's events, for any member: `check`,
@@ -192,6 +212,11 @@ To verify, recompute the HMAC over the raw body, compare in constant time and re
 timestamps older than 5 minutes (`verifyWebhookSignature` in
 `apps/api/src/lib/webhook-signature.ts` does exactly this). Redirects are not followed.
 
+`GET /api/orgs/:orgId/alert-deliveries?limit=…` lists the org's most recent deliveries
+across all channels (any member, `limit` 1–100, default 50), with `event`, `status`,
+`attempts`, `lastError` and the channel and monitor names. Channel settings are never
+included.
+
 **Email** goes through SMTP (`SMTP_*` in `.env`). Without `SMTP_HOST`, emails are written to
 the worker log instead, which is handy in development.
 
@@ -242,6 +267,18 @@ origin: no CORS, and the refresh cookie works as is.
 React 19, React Router 8 (declarative routes), TanStack Query for server data and Tailwind
 CSS v4 (theme colours in `src/index.css`, no config file). Web tests (Vitest + Testing
 Library, `npm test -w apps/web`) render the whole app against a fake API.
+
+**Pages.**
+
+- **Monitors**: the dashboard table (live), with add/edit, pause/resume and delete.
+- **Monitor page** (`/monitors/:id`): uptime cards for 24 h / 7 d / 30 d, a Recharts
+  response-time chart over the SQL-bucketed series (switch 24 h / 7 d / 30 d), the latest
+  checks (live) and the incident history.
+- **Alerts**: add webhook or email channels (a webhook's signing secret is shown once),
+  enable/disable, send a test, delete; and the recent deliveries with their status.
+- **Settings**: rename the organisation (owner only) and the public status page link.
+
+Members see everything read-only; admins and owners get the buttons that change things.
 
 **How sign-in stays alive.** The access token (15 min) is kept only in memory, never in
 `localStorage`. The refresh token is an `httpOnly` cookie the page can't read. The API

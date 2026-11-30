@@ -273,11 +273,13 @@ describe('streamEvents', () => {
       client.streamEvents('/events', { onEvent: vi.fn(), onReconnect });
       await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
 
+      // Fails before it ever opened: waits before trying again.
       const first = FakeEventSource.instances[0]!;
-      first.onopen!();
       first.onerror!();
       expect(first.closed).toBe(true);
-      await vi.advanceTimersByTimeAsync(STREAM_RETRY_MS);
+      await vi.advanceTimersByTimeAsync(STREAM_RETRY_MS - 1);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
 
       const second = FakeEventSource.instances[1]!;
       expect(second.url).toBe('/events?ticket=t2');
@@ -290,6 +292,26 @@ describe('streamEvents', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reconnects at once with a new ticket when an open stream is ended by the server', async () => {
+    FakeEventSource.instances = [];
+    const api = fakeApi({ 'POST /events/ticket': [ticket('t1'), ticket('t2')] });
+    const client = createApiClient({ fetch: api.fetch, createEventSource });
+    client.setAccessToken('token-1');
+    const onReconnect = vi.fn();
+    client.streamEvents('/events', { onEvent: vi.fn(), onReconnect });
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+
+    const first = FakeEventSource.instances[0]!;
+    first.onopen!();
+    first.onerror!(); // the server's maximum age
+
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(2));
+    const second = FakeEventSource.instances[1]!;
+    expect(second.url).toBe('/events?ticket=t2');
+    second.onopen!();
+    expect(onReconnect).toHaveBeenCalledOnce();
   });
 
   it('stops when the user is no longer a member of the org', async () => {

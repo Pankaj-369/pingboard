@@ -19,7 +19,7 @@ const invalidTicket = () =>
  * SSE is a normal HTTP response that never ends: each event is a `data: <json>` block
  * followed by a blank line, and lines starting with `:` are comments the browser ignores.
  */
-export function eventsRouter({ db, redis, orgEvents }: AppDeps): Router {
+export function eventsRouter({ db, redis, orgEvents }: AppDeps, maxAgeMs: number): Router {
   const router = Router({ mergeParams: true });
 
   // Step 1: a normal authenticated request (Bearer token, membership checked) gets a
@@ -74,7 +74,13 @@ export function eventsRouter({ db, redis, orgEvents }: AppDeps): Router {
     if (res.closed) return;
     res.flushHeaders();
     const heartbeat = setInterval(() => res.write(': heartbeat\n\n'), SSE_HEARTBEAT_MS);
-    res.on('close', () => clearInterval(heartbeat));
+    // Membership is only checked when a ticket is issued, so no stream lives forever: the
+    // client reconnects with a new ticket, and a removed member is refused then.
+    const maxAge = setTimeout(() => res.end(), maxAgeMs);
+    res.on('close', () => {
+      clearInterval(heartbeat);
+      clearTimeout(maxAge);
+    });
   });
 
   return router;

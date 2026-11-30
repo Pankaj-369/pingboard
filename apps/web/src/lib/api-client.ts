@@ -202,14 +202,24 @@ export function createApiClient({
       if (stopped) return;
 
       source = createEventSource(`${path}?ticket=${encodeURIComponent(ticket)}`);
+      let opened = false;
       source.onopen = () => {
+        opened = true;
         if (failed) onReconnect?.();
         failed = false;
       };
       source.onmessage = (message: MessageEvent<string>) => onEvent(JSON.parse(message.data));
       source.onerror = () => {
         source?.close();
-        retryLater();
+        // A stream that was open has ended, usually the server's 10-minute limit:
+        // reconnect at once. One that never opened waits first, so a broken server
+        // isn't hammered.
+        if (opened) {
+          failed = true;
+          void connect();
+        } else {
+          retryLater();
+        }
       };
     }
 

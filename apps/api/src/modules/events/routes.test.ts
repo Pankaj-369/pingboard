@@ -53,20 +53,24 @@ async function subscriberCount(id: string): Promise<number> {
 }
 
 /** Opens the stream with a ticket and collects its text as it arrives. */
-async function openStream(id: string, ticket: string) {
+async function openStream(id: string, ticket: string, base = baseUrl) {
   const abort = new AbortController();
-  const res = await fetch(`${eventsUrl(id)}?ticket=${ticket}`, { signal: abort.signal });
+  const res = await fetch(`${base}/api/orgs/${id}/events?ticket=${ticket}`, {
+    signal: abort.signal,
+  });
   let text = '';
   const decoder = new TextDecoder();
-  void (async () => {
+  // true when the server ended the response, false when the test aborted it.
+  const ended = (async () => {
     try {
       for await (const chunk of res.body as AsyncIterable<Uint8Array>)
         text += decoder.decode(chunk, { stream: true });
+      return true;
     } catch {
-      // Aborted by the test.
+      return false;
     }
   })();
-  return { res, close: () => abort.abort(), text: () => text };
+  return { res, ended, close: () => abort.abort(), text: () => text };
 }
 
 describe('POST /api/orgs/:orgId/events/ticket', () => {
@@ -150,5 +154,22 @@ describe('GET /api/orgs/:orgId/events', () => {
     stream.close();
 
     await vi.waitFor(async () => expect(await subscriberCount(orgId)).toBe(0));
+  });
+});
+
+describe('stream lifetime', () => {
+  it('ends every stream after the maximum age, so clients reconnect with a new ticket', async () => {
+    const shortLived = buildTestApp({ sseMaxAgeMs: 200 }).listen(0);
+    try {
+      const base = `http://127.0.0.1:${(shortLived.address() as AddressInfo).port}`;
+      const stream = await openStream(orgId, await getTicket(orgId), base);
+      expect(stream.res.status).toBe(200);
+
+      await expect(stream.ended).resolves.toBe(true);
+      await vi.waitFor(async () => expect(await subscriberCount(orgId)).toBe(0));
+    } finally {
+      shortLived.closeAllConnections();
+      await new Promise((resolve) => shortLived.close(resolve));
+    }
   });
 });

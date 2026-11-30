@@ -1,7 +1,7 @@
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import type { Redis } from 'ioredis';
-import { AUTH_RATE_LIMIT } from './config/constants.js';
+import { AUTH_RATE_LIMIT, SSE_MAX_AGE_MS } from './config/constants.js';
 import { env } from './config/env.js';
 import type { Database } from './db/client.js';
 import type { OrgEventSubscriber } from './lib/org-events.js';
@@ -36,6 +36,8 @@ export interface AppOptions {
   authRateLimit?: RateLimitOptions;
   /** DNS lookup for the SSRF guard. Tests pass a fake one so they never use real DNS. */
   resolveHost?: HostResolver;
+  /** How long a live-events stream may stay open. Tests use a short one. */
+  sseMaxAgeMs?: number;
 }
 
 /**
@@ -54,7 +56,7 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
   app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
   // Before the monitors router, which would otherwise see /monitors/:id/incidents first.
   app.use('/api/orgs/:orgId', incidentsRouter(deps));
-  app.use('/api/orgs/:orgId/events', eventsRouter(deps));
+  app.use('/api/orgs/:orgId/events', eventsRouter(deps, options.sseMaxAgeMs ?? SSE_MAX_AGE_MS));
   const urlSafety = {
     allowPrivate: env.ALLOW_PRIVATE_TARGETS,
     ...(options.resolveHost && { resolve: options.resolveHost }),

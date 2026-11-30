@@ -51,3 +51,10 @@ export const SSE_HEARTBEAT_MS = 25_000;
 
 /** How long a live-events ticket can wait to be used. It only bridges two requests. */
 export const SSE_TICKET_TTL_SECONDS = 30;
+
+/**
+ * Every live-events stream is ended after this long; the browser reconnects with a new
+ * ticket, which re-checks membership. So a removed member stops receiving events within
+ * this time, even though an open stream is never re-authorised by itself.
+ */
+export const SSE_MAX_AGE_MS = 10 * 60 * 1000;

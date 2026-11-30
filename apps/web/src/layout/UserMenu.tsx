@@ -1,15 +1,13 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import { useAuth } from '../auth/AuthProvider';
 import { Button } from '../components/Button';
-import { useApi } from '../lib/api-context';
-import { authApi } from '../lib/auth-api';
+import { useMe } from '../lib/use-me';
 
 /** Who's signed in, their organisation, and the logout button. */
 export function UserMenu() {
   const { state, logout } = useAuth();
-  const client = useApi();
   // The first API call that goes through the token refresh flow if the access token expired.
-  const me = useQuery({ queryKey: ['me'], queryFn: () => authApi.me(client) });
+  const me = useMe();
   const logoutMutation = useMutation({ mutationFn: logout });
 
   const name = state.status === 'authenticated' ? state.user.name : '';

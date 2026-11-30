@@ -5,6 +5,7 @@ const VARIANTS = {
   primary: 'bg-accent-600 text-white hover:bg-accent-700',
   secondary: 'border border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-50',
   ghost: 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900',
+  danger: 'bg-red-600 text-white hover:bg-red-700',
 } as const;
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

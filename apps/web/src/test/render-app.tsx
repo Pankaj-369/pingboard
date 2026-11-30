@@ -47,6 +47,27 @@ export function createFakeApi(handlers: Record<string, Handler>) {
   return { fetch: fetch as typeof globalThis.fetch, handlers, requests };
 }
 
+/**
+ * Stands in for the browser's EventSource (jsdom has none). Tests push events into the
+ * open stream with `emit`.
+ */
+export class FakeEventSource {
+  onopen: (() => void) | null = null;
+  onmessage: ((message: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  closed = false;
+
+  constructor(readonly url: string) {}
+
+  emit(event: unknown) {
+    this.onmessage?.({ data: JSON.stringify(event) });
+  }
+
+  close() {
+    this.closed = true;
+  }
+}
+
 /** Handlers for a visitor without a session. */
 export const anonymousHandlers = (): Record<string, Handler> => ({
   'POST /api/auth/refresh': () =>
@@ -60,7 +81,15 @@ export function renderApp(
   api: ReturnType<typeof createFakeApi>,
   { strictMode = false } = {},
 ) {
-  const client = createApiClient({ fetch: api.fetch });
+  const streams: FakeEventSource[] = [];
+  const client = createApiClient({
+    fetch: api.fetch,
+    createEventSource: (url) => {
+      const stream = new FakeEventSource(url);
+      streams.push(stream);
+      return stream as unknown as EventSource;
+    },
+  });
   const queryClient = createQueryClient();
   const user = userEvent.setup();
   // StrictMode is what main.tsx uses; in development it runs every effect twice.
@@ -78,5 +107,7 @@ export function renderApp(
       </ApiProvider>
     </Wrapper>,
   );
-  return { user, client };
+  /** The stream that is open now, if any. */
+  const openStream = () => streams.findLast((stream) => !stream.closed);
+  return { user, client, streams, openStream };
 }

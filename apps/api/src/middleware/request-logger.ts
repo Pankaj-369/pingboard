@@ -17,9 +17,23 @@ export const requestLogger = pinoHttp({
     res.setHeader(REQUEST_ID_HEADER, id);
     return id;
   },
+  // The SSE route takes the access token in the URL (EventSource can't send headers);
+  // keep it out of the logs like the Authorization header.
+  serializers: {
+    req: (req: { url: string; query?: unknown }) => ({
+      ...req,
+      url: redactAccessToken(req.url),
+      query: undefined,
+    }),
+  },
   customLogLevel(_req, res, error) {
     if (error || res.statusCode >= 500) return 'error';
     if (res.statusCode >= 400) return 'warn';
     return 'info';
   },
 });
+
+/** Replaces the value of an `access_token` query parameter with [REDACTED]. */
+export function redactAccessToken(url: string): string {
+  return url.replace(/([?&]access_token=)[^&]*/g, '$1[REDACTED]');
+}

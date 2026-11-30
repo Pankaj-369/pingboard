@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { testDb, testRedis, testScheduler, testNotifier } from '../test/db.js';
+import { testDb, testRedis, testScheduler, testNotifier, testOrgEvents } from '../test/db.js';
 import type { ErrorBody } from '../test/types.js';
 import { buildApp } from './app.js';
 
@@ -9,6 +9,7 @@ const app = buildApp({
   redis: testRedis,
   scheduler: testScheduler,
   notifier: testNotifier,
+  orgEvents: testOrgEvents,
 });
 
 describe('GET /healthz', () => {

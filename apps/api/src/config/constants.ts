@@ -42,3 +42,9 @@ export const ALERT_RETRY = {
 
 /** Alert deliveries one worker process sends at the same time. */
 export const ALERT_WORKER_CONCURRENCY = 5;
+
+/**
+ * How often an open SSE stream gets a comment line. Proxies (and some browsers) close a
+ * connection that has been silent for a while; this keeps quiet streams alive.
+ */
+export const SSE_HEARTBEAT_MS = 25_000;

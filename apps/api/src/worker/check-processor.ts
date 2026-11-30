@@ -1,6 +1,6 @@
 // What the worker does with one job from the checks queue. Takes plain job data rather
 // than a BullMQ Job, so tests call it directly without a queue.
-import { eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database, Transaction } from '../db/client.js';
 import { checks, monitors } from '../db/schema.js';
@@ -139,7 +139,8 @@ async function recordCheck(
   const incidentChanges: IncidentChange[] = [];
   for (const event of events) {
     if (event.type === 'opened') {
-      const incident = await openIncident(tx, monitorId, checkedAt, event.cause);
+      const startedAt = await failureStreakStart(tx, monitorId, nextState.consecutiveFailures);
+      const incident = await openIncident(tx, monitorId, startedAt, event.cause);
       incidentChanges.push({ type: 'opened', incident });
     } else {
       const incident = await resolveOpenIncident(tx, monitorId, checkedAt);
@@ -150,6 +151,27 @@ async function recordCheck(
   const deliveries = await createAlertDeliveries(tx, state.orgId, incidentChanges);
 
   return { orgId: state.orgId, monitorStatus: nextState.status, incidentChanges, deliveries };
+}
+
+/**
+ * When the current failure streak began: the time of its first failed check. The streak is
+ * the last `streakLength` checks (the current one included; it was inserted earlier in this
+ * transaction). An incident that starts at the check crossing the threshold would leave
+ * out the first failures, e.g. two minutes of a three-check outage at a 1-minute interval.
+ */
+async function failureStreakStart(
+  tx: Transaction,
+  monitorId: string,
+  streakLength: number,
+): Promise<Date> {
+  const streak = await tx
+    .select({ checkedAt: checks.checkedAt })
+    .from(checks)
+    .where(eq(checks.monitorId, monitorId))
+    .orderBy(desc(checks.checkedAt), desc(checks.id))
+    .limit(streakLength);
+  // Newest first, so the last row is the oldest: the first failure.
+  return streak.at(-1)!.checkedAt;
 }
 
 function toOrgEvents(

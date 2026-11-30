@@ -5,11 +5,17 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useApi } from './api-context';
 import {
+  monitorPartKey,
+  monitorQueryKey,
   monitorsQueryKey,
+  type Check,
   type Monitor,
   type MonitorStatus,
   type MonitorWithStats,
 } from './monitors-api';
+
+/** How many recent checks the monitor page keeps; the API sends 50 by default. */
+const RECENT_CHECKS = 50;
 
 /** Dates arrive as ISO strings. */
 export type OrgEvent =
@@ -36,9 +42,53 @@ export type OrgEvent =
     }
   | { type: 'monitor.deleted'; monitorId: string };
 
-/** Applies one event to the cached data. */
+/** Applies one event to the cached data: the dashboard list and the monitor's own page. */
 export function applyOrgEvent(queryClient: QueryClient, orgId: string, event: OrgEvent): void {
-  // Incidents aren't shown yet; the monitor's new status already came with its check event.
+  applyToList(queryClient, orgId, event);
+  applyToMonitorPage(queryClient, orgId, event);
+}
+
+/**
+ * The monitor page's caches. setQueryData with an updater that returns undefined leaves
+ * an uncached query alone, so nothing is created for pages that were never opened.
+ */
+function applyToMonitorPage(queryClient: QueryClient, orgId: string, event: OrgEvent): void {
+  const id = event.monitorId;
+  const detailKey = monitorQueryKey(orgId, id);
+
+  switch (event.type) {
+    case 'check':
+      queryClient.setQueryData<Monitor>(
+        detailKey,
+        (monitor) =>
+          monitor && { ...monitor, status: event.status, lastCheckedAt: event.check.checkedAt },
+      );
+      queryClient.setQueryData<Check[]>(
+        monitorPartKey(orgId, id, 'checks'),
+        (checks) => checks && [event.check, ...checks].slice(0, RECENT_CHECKS),
+      );
+      return;
+    case 'incident.opened':
+    case 'incident.resolved':
+      // Rare, and a resolve changes an existing row: simply fetch the list again.
+      void queryClient.invalidateQueries({ queryKey: monitorPartKey(orgId, id, 'incidents') });
+      return;
+    case 'monitor.deleted':
+      // An open page refetches, gets a 404 and says the monitor is gone.
+      void queryClient.invalidateQueries({ queryKey: detailKey, exact: true });
+      return;
+    case 'monitor.created':
+      return;
+    default:
+      queryClient.setQueryData<Monitor>(
+        detailKey,
+        (monitor) => monitor && { ...monitor, ...event.monitor },
+      );
+  }
+}
+
+function applyToList(queryClient: QueryClient, orgId: string, event: OrgEvent): void {
+  // The list shows no incidents; the monitor's new status already came with its check event.
   if (event.type === 'incident.opened' || event.type === 'incident.resolved') return;
 
   const key = monitorsQueryKey(orgId);

@@ -1,3 +1,4 @@
+import { Link } from 'react-router';
 import { Button } from '../components/Button';
 import { formatResponseTime, formatTimeAgo, formatUptime } from '../lib/format';
 import type { MonitorWithStats } from '../lib/monitors-api';
@@ -53,7 +54,12 @@ export function MonitorTable({ monitors, actions }: MonitorTableProps) {
                 <StatusBadge status={monitor.status} />
               </td>
               <td className={`${CELL} max-w-xs`}>
-                <p className="truncate font-medium text-zinc-900">{monitor.name}</p>
+                <Link
+                  to={`/monitors/${monitor.id}`}
+                  className="block truncate font-medium text-zinc-900 hover:text-accent-700 hover:underline"
+                >
+                  {monitor.name}
+                </Link>
                 <p className="truncate text-zinc-500">{monitor.url}</p>
               </td>
               <td className={`${CELL} text-zinc-700 tabular-nums`}>

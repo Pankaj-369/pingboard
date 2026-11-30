@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router';
 import { RedirectIfAuthenticated, RequireAuth } from './auth/RouteGuards';
 import { AppLayout } from './layout/AppLayout';
 import { LoginPage } from './pages/LoginPage';
+import { MonitorDetailPage } from './pages/MonitorDetailPage';
 import { MonitorsPage } from './pages/MonitorsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
@@ -19,6 +20,7 @@ export function App() {
         <Route element={<AppLayout />}>
           <Route index element={<Navigate to="/monitors" replace />} />
           <Route path="/monitors" element={<MonitorsPage />} />
+          <Route path="/monitors/:monitorId" element={<MonitorDetailPage />} />
           <Route
             path="/alerts"
             element={

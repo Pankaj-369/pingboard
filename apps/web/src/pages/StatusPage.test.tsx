@@ -8,9 +8,9 @@ const ROUTE = 'GET /api/public/status/acme';
 
 /** 90 days ending on 30 Nov 2026: all 100% except the 2 last days, chosen per test. */
 function days(yesterday: number | null, today: number | null) {
-  const list = Array.from({ length: 90 }, (_, i) => {
+  const list = Array.from({ length: 90 }, (_, i): { date: string; uptime: number | null } => {
     const date = new Date(Date.UTC(2026, 10, 30) - (89 - i) * 86_400_000);
-    return { date: date.toISOString().slice(0, 10), uptime: 100 as number | null };
+    return { date: date.toISOString().slice(0, 10), uptime: 100 };
   });
   list[88]!.uptime = yesterday;
   list[89]!.uptime = today;

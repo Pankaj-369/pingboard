@@ -113,15 +113,27 @@ and link-local targets (e.g. `localhost`, `10.x`, `169.254.169.254`) are refused
 
 ### Live events
 
-`GET /api/orgs/:orgId/events?access_token=<access token>` is a Server-Sent Events stream of
-the org's `check`, `incident.opened` and `incident.resolved` events, for any member. The
-token is a query parameter because the browser's `EventSource` can't send headers; the
-request logger redacts it. A comment line every 25 s keeps idle connections open through
-proxies. Each API process holds one Redis subscriber and subscribes to an org's channel only
-while one of its streams is open.
+A Server-Sent Events stream of the org's events, for any member: `check`,
+`incident.opened`, `incident.resolved`, and `monitor.created` / `updated` / `paused` /
+`resumed` / `deleted` (published by the API after each change).
+
+| Endpoint                                 | What it does                                                |
+| ---------------------------------------- | ----------------------------------------------------------- |
+| `POST /api/orgs/:orgId/events/ticket`    | `201 { ticket }`: a single-use ticket, valid for 30 s       |
+| `GET /api/orgs/:orgId/events?ticket=...` | The stream. Uses up the ticket; `401 INVALID_TICKET` if not |
+
+The browser's `EventSource` can't send an `Authorization` header, so it first gets a ticket
+with a normal Bearer request. The ticket is stored in Redis (only its SHA-256 hash), used up
+atomically with `GETDEL`, and decides the user and org of the stream; a ticket for another
+org is refused. A comment line every 25 s keeps idle connections open through proxies. Every
+stream is ended after 10 minutes, so the client reconnects with a new ticket and membership
+is checked again. Each API process holds one Redis subscriber and subscribes to an org's
+channel only while one of its streams is open.
 
 ```bash
-curl -N "http://localhost:3000/api/orgs/$ORG_ID/events?access_token=$TOKEN"
+TICKET=$(curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+  http://localhost:3000/api/orgs/$ORG_ID/events/ticket | node -pe 'JSON.parse(require("fs").readFileSync(0)).ticket')
+curl -N "http://localhost:3000/api/orgs/$ORG_ID/events?ticket=$TICKET"
 ```
 
 ### Incidents
@@ -246,11 +258,17 @@ refresh, because sending the same one-time refresh token twice would look like t
 log the user out everywhere.
 
 **Live dashboard.** The layout opens one event stream for the signed-in org
-(`src/lib/org-events.ts`). Each `check` event is written straight into the cached monitor
-list, so the status and "last checked" change without any polling. When the stream fails, the
-client waits 5 s, makes one normal request (which refreshes an expired token) and reopens the
-stream with the current token; after reconnecting it refetches the list once, since events
-sent while disconnected are lost.
+(`src/lib/org-events.ts`). Events are written straight into the cached monitor list: a
+`check` updates the status and "last checked", and monitor events add, change or remove rows,
+so nothing polls and other tabs and members see changes at once. Every connection gets a new
+ticket first. When the server ends an open stream (its 10-minute limit) the client reconnects
+at once; when a stream fails to open it waits 5 s. After a reconnect it refetches the list
+once, since events sent in between are lost. If the ticket request says the user is no longer
+a member, it stops.
+
+Refreshes of the access token take turns across browser tabs (Web Locks), so two tabs never
+send the same one-time refresh cookie. Only a `401`/`403` from the refresh endpoint ends the
+session; when the server is unreachable or returns `5xx`, the session is kept.
 
 ## Repository layout
 

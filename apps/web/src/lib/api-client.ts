@@ -41,6 +41,11 @@ export interface ApiClientOptions {
   fetch?: typeof fetch;
   /** Injectable for tests (jsdom has no EventSource). */
   createEventSource?: (url: string) => EventSource;
+  /**
+   * Coordinates refreshes between browser tabs. Defaults to the Web Locks API; null (or a
+   * browser without it) means refreshes are only coordinated within this tab.
+   */
+  locks?: Pick<LockManager, 'request'> | null;
 }
 
 export interface EventStreamHandlers {
@@ -59,6 +64,8 @@ export interface RequestOptions {
 }
 
 const REFRESH_PATH = '/api/auth/refresh';
+/** Same name in every tab of this origin, so their refreshes take turns. */
+const REFRESH_LOCK = 'pingboard-refresh';
 
 // Requests where a 401 means "wrong password" or "no session", not "token expired":
 // refreshing and retrying them would make no sense (and could loop).
@@ -67,6 +74,7 @@ const NO_REFRESH_PATHS = ['/api/auth/login', '/api/auth/register', REFRESH_PATH]
 export function createApiClient({
   fetch: fetchImpl = (...args) => fetch(...args),
   createEventSource = (url) => new EventSource(url),
+  locks = globalThis.navigator?.locks ?? null,
 }: ApiClientOptions = {}) {
   let accessToken: string | null = null;
   // Told when the session can't be refreshed any more (the user must log in again).
@@ -105,30 +113,45 @@ export function createApiClient({
     );
   }
 
+  /** Runs `task` while holding the cross-tab refresh lock, or directly without Web Locks. */
+  const withRefreshLock = <T>(task: () => Promise<T>): Promise<T> =>
+    locks ? locks.request(REFRESH_LOCK, task) : task();
+
   /**
-   * Gets a new access token using the refresh cookie. Returns null if there's no valid
-   * session. Single-flight: if a refresh is already running, callers share it instead of
-   * starting another. That matters because refresh tokens rotate (each works once): two
-   * parallel refreshes would send the same cookie twice, the server would see a reused
-   * token and log the user out everywhere.
+   * Gets a new access token using the refresh cookie.
+   *
+   * - resolves to the session on success
+   * - resolves to null when the server says the session is over (401/403): log in again
+   * - throws an ApiError when the server can't be reached (status 0) or fails (5xx). That
+   *   says nothing about the session, so the current token is kept and the caller can
+   *   try again later.
+   *
+   * Refresh tokens rotate (each works once), so two refreshes must never send the same
+   * cookie: the server would see a reused token and log the user out everywhere.
+   * - Within a tab, single-flight: callers share the refresh in progress.
+   * - Between tabs, a Web Lock makes them take turns. The second tab's request then
+   *   carries the cookie the first one just received.
    */
   function refresh(): Promise<Session | null> {
-    refreshing ??= (async () => {
-      try {
-        const session = await parse<Session>(await send(REFRESH_PATH, { method: 'POST' }));
-        accessToken = session.accessToken;
-        return session;
-      } catch {
+    refreshing ??= withRefreshLock(async () => {
+      const response = await send(REFRESH_PATH, { method: 'POST' });
+      if (response.status === 401 || response.status === 403) {
         accessToken = null;
         return null;
-      } finally {
-        refreshing = null;
       }
-    })();
+      const session = await parse<Session>(response);
+      accessToken = session.accessToken;
+      return session;
+    }).finally(() => {
+      refreshing = null;
+    });
     return refreshing;
   }
 
-  /** Sends a request; on 401 refreshes the token once and retries. */
+  /**
+   * Sends a request; on 401 refreshes the token once and retries. If the refresh itself
+   * can't get through (offline, 5xx), its error is thrown and the session is kept.
+   */
   async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const response = await send(path, options);
     if (response.status !== 401 || NO_REFRESH_PATHS.includes(path)) return parse<T>(response);

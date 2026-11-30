@@ -1,7 +1,7 @@
 import { Redis } from 'ioredis';
 import request from 'supertest';
 import { afterAll, describe, expect, it } from 'vitest';
-import { testDb, testRedis, testScheduler, testNotifier } from '../../../test/db.js';
+import { testDb, testRedis, testScheduler, testNotifier, testOrgEvents } from '../../../test/db.js';
 import { buildApp } from '../../app.js';
 
 describe('GET /readyz', () => {
@@ -11,6 +11,7 @@ describe('GET /readyz', () => {
       redis: testRedis,
       scheduler: testScheduler,
       notifier: testNotifier,
+      orgEvents: testOrgEvents,
     });
 
     const res = await request(app).get('/readyz');
@@ -36,6 +37,7 @@ describe('GET /readyz', () => {
         redis: deadRedis,
         scheduler: testScheduler,
         notifier: testNotifier,
+        orgEvents: testOrgEvents,
       });
 
       const res = await request(app).get('/readyz');

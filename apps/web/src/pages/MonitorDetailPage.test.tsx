@@ -1,7 +1,7 @@
 // The monitor page against a fake API: stat cards, range switching, recent checks,
 // incidents, live updates and a monitor that doesn't exist.
 import { screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import type { Check, Incident, Monitor, MonitorStats, SeriesPoint } from '../lib/monitors-api';
 import { apiError, createFakeApi, json, me, renderApp, session } from '../test/render-app';
 
@@ -90,6 +90,10 @@ const panel = async (title: string) =>
   (await screen.findByRole('heading', { name: title })).closest('div')!.parentElement!;
 
 describe('monitor page', () => {
+  // The page is lazy-loaded (it brings the chart library). Load it once up front so the
+  // first test doesn't spend its waiting time on the import.
+  beforeAll(() => import('./MonitorDetailPage'));
+
   it('shows the monitor, its uptime cards, recent checks and incidents', async () => {
     renderApp('/monitors/m1', monitorApi());
 

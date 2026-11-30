@@ -1,6 +1,6 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, gt, sql } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
-import { monitors } from '../../db/schema.js';
+import { checks, monitors } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { assertSafeUrl, type UrlSafetyOptions } from '../../lib/url-safety.js';
 import type { MonitorScheduler } from '../../worker/scheduler.js';
@@ -13,6 +13,14 @@ import {
 } from './schemas.js';
 
 export type Monitor = typeof monitors.$inferSelect;
+
+/** A monitor plus its last 24 hours, for the dashboard. Both are null without checks. */
+export type MonitorWithStats = Monitor & {
+  /** Percentage of successful checks, 0–100, two decimals. */
+  uptime24h: number | null;
+  /** Mean response time in ms, over the checks that got a response (timeouts have none). */
+  avgResponseMs24h: number | null;
+};
 
 /**
  * What the write operations need besides the database: they also keep the monitor's
@@ -36,10 +44,37 @@ const inOrg = (orgId: string, monitorId: string) =>
 
 const monitorNotFound = () => new AppError(404, 'NOT_FOUND', 'Monitor not found');
 
-export async function listMonitors(db: Database, orgId: string): Promise<Monitor[]> {
+export async function listMonitors(db: Database, orgId: string): Promise<MonitorWithStats[]> {
+  // One row per monitor of this org that has checks in the last 24 h. The join keeps the
+  // scan to this org's monitors, and each one reads its slice of the
+  // (monitor_id, checked_at desc) index. Casts: Postgres returns numeric and bigint as
+  // strings in Node, float8 and int4 as numbers.
+  const stats = db
+    .select({
+      monitorId: checks.monitorId,
+      uptime24h:
+        sql<number>`round(100.0 * count(*) filter (where ${checks.ok}) / count(*), 2)::float8`.as(
+          'uptime_24h',
+        ),
+      avgResponseMs24h: sql<number>`round(avg(${checks.responseTimeMs}))::int`.as(
+        'avg_response_ms_24h',
+      ),
+    })
+    .from(checks)
+    .innerJoin(monitors, eq(monitors.id, checks.monitorId))
+    .where(and(eq(monitors.orgId, orgId), gt(checks.checkedAt, sql`now() - interval '24 hours'`)))
+    .groupBy(checks.monitorId)
+    .as('stats');
+
+  // Left join: a monitor without recent checks still appears, with null stats.
   return db
-    .select()
+    .select({
+      ...getTableColumns(monitors),
+      uptime24h: stats.uptime24h,
+      avgResponseMs24h: stats.avgResponseMs24h,
+    })
     .from(monitors)
+    .leftJoin(stats, eq(stats.monitorId, monitors.id))
     .where(eq(monitors.orgId, orgId))
     .orderBy(asc(monitors.createdAt), asc(monitors.id));
 }

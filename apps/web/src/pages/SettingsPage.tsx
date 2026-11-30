@@ -1,15 +1,16 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Button } from '../components/Button';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { TextField } from '../components/TextField';
+import { ApiError } from '../lib/api-client';
 import { useApi } from '../lib/api-context';
 import type { Organization } from '../lib/auth-api';
 import { readText } from '../lib/form-data';
 import { toFormErrors } from '../lib/form-errors';
 import { useCurrentOrg } from '../lib/use-me';
 
-/** Organisation settings: its name (owner only) and the public status page address. */
+/** Organisation settings: its name (owner only) and the status page address (owner/admin). */
 export function SettingsPage() {
   const org = useCurrentOrg();
 
@@ -77,36 +78,87 @@ function OrganizationName({ org }: { org: Organization }) {
   );
 }
 
+const statusUrl = (slug: string) => `${window.location.origin}/status/${slug}`;
+
 function StatusPage({ org }: { org: Organization }) {
-  const url = `${window.location.origin}/status/${org.slug}`;
+  const canEdit = org.role !== 'member';
+  const url = statusUrl(org.slug);
+
   return (
     <div className="rounded-lg border border-zinc-200 bg-white p-6">
       <h2 className="font-medium text-zinc-900">Public status page</h2>
       <p className="mt-1 text-sm text-zinc-500">
         Shows the monitors marked "Show on the public status page", to anyone with the link.
       </p>
-      <dl className="mt-4 space-y-3 text-sm">
-        <div>
-          <dt className="text-zinc-500">Slug</dt>
-          <dd className="font-mono text-zinc-900">{org.slug}</dd>
-        </div>
-        <div>
-          <dt className="text-zinc-500">Link</dt>
-          <dd>
-            <a
-              href={url}
-              target="_blank"
-              rel="noreferrer"
-              className="font-medium break-all text-accent-600 hover:underline"
-            >
-              {url}
-            </a>
-          </dd>
-        </div>
-      </dl>
-      <p className="mt-3 text-xs text-zinc-500">
-        The slug is fixed, so links you have shared keep working after a rename.
+      <p className="mt-4 text-sm">
+        <span className="text-zinc-500">Live at </span>
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="font-medium break-all text-accent-600 hover:underline"
+        >
+          {url}
+        </a>
       </p>
+      {canEdit ? (
+        <SlugForm org={org} />
+      ) : (
+        <p className="mt-3 text-xs text-zinc-500">An owner or admin can change this address.</p>
+      )}
     </div>
+  );
+}
+
+function SlugForm({ org }: { org: Organization }) {
+  const client = useApi();
+  const queryClient = useQueryClient();
+  const [slug, setSlug] = useState(org.slug);
+  const mutation = useMutation({
+    mutationFn: (next: string) =>
+      client.request(`/api/orgs/${org.id}`, { method: 'PATCH', body: { slug: next } }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['me'] }),
+  });
+
+  let errors = mutation.isError ? toFormErrors(mutation.error) : { fields: {} };
+  // "Already taken" is about the field, so show it there rather than above the form.
+  if (mutation.error instanceof ApiError && mutation.error.code === 'SLUG_TAKEN') {
+    errors = { fields: { slug: mutation.error.message } };
+  }
+
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    mutation.mutate(slug.trim());
+  };
+
+  return (
+    <form onSubmit={onSubmit} className="mt-4 space-y-4">
+      {errors.form && <ErrorAlert message={errors.form} />}
+      <TextField
+        label="Address (slug)"
+        name="slug"
+        required
+        value={slug}
+        onChange={(event) => setSlug(event.currentTarget.value)}
+        autoCapitalize="none"
+        spellCheck={false}
+        className="font-mono"
+        error={errors.fields.slug}
+        hint={`${statusUrl(slug.trim() || '…')} · lowercase letters, digits and hyphens, 3–40 characters`}
+      />
+      <div className="flex items-center gap-3">
+        <Button type="submit" loading={mutation.isPending} disabled={slug.trim() === org.slug}>
+          Change address
+        </Button>
+        {mutation.isSuccess && (
+          <p role="status" className="text-sm text-emerald-700">
+            Saved. The old address no longer works.
+          </p>
+        )}
+      </div>
+      <p className="text-xs text-zinc-500">
+        Changing it breaks links you have already shared. Renaming the organisation does not.
+      </p>
+    </form>
   );
 }

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { AppDeps } from '../../app.js';
+import { AppError } from '../../lib/errors.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { createRequireRole, getMembership, ROLES } from '../../middleware/rbac.js';
 import { updateOrganizationSchema } from './schemas.js';
@@ -17,10 +18,15 @@ export function orgsRouter({ db }: AppDeps): Router {
     res.json({ organization: org, role });
   });
 
-  // Org settings: owner only. The slug stays fixed so status page links don't break.
-  router.patch('/:orgId', requireRole(...ROLES.ownerOnly), async (req, res) => {
-    const { name } = updateOrganizationSchema.parse(req.body);
-    const org = await orgService.renameOrganization(db, getMembership(req).orgId, name);
+  // Org settings. Owners and admins may change the status page slug (it's part of running
+  // the monitors); renaming the organisation stays with the owner.
+  router.patch('/:orgId', requireRole(...ROLES.editors), async (req, res) => {
+    const patch = updateOrganizationSchema.parse(req.body);
+    const { orgId, role } = getMembership(req);
+    if (patch.name !== undefined && role !== 'owner') {
+      throw new AppError(403, 'FORBIDDEN', 'Only the owner can rename the organisation');
+    }
+    const org = await orgService.updateOrganization(db, orgId, patch);
     res.json({ organization: org });
   });
 

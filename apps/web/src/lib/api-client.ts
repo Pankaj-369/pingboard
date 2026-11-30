@@ -39,7 +39,19 @@ export interface Session {
 export interface ApiClientOptions {
   /** Injectable for tests. */
   fetch?: typeof fetch;
+  /** Injectable for tests (jsdom has no EventSource). */
+  createEventSource?: (url: string) => EventSource;
 }
+
+export interface EventStreamHandlers {
+  /** Called with each event's parsed JSON. */
+  onEvent: (event: unknown) => void;
+  /** Called when the stream is back after a failure: events may have been missed meanwhile. */
+  onReconnect?: () => void;
+}
+
+/** Wait before reopening a stream that failed (server restarting, network gone, …). */
+export const STREAM_RETRY_MS = 5_000;
 
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -54,6 +66,7 @@ const NO_REFRESH_PATHS = ['/api/auth/login', '/api/auth/register', REFRESH_PATH]
 
 export function createApiClient({
   fetch: fetchImpl = (...args) => fetch(...args),
+  createEventSource = (url) => new EventSource(url),
 }: ApiClientOptions = {}) {
   let accessToken: string | null = null;
   // Told when the session can't be refreshed any more (the user must log in again).
@@ -129,8 +142,53 @@ export function createApiClient({
     return parse<T>(await send(path, options));
   }
 
+  /**
+   * Opens a Server-Sent Events stream; returns the function that closes it. EventSource
+   * can't send headers, so the access token goes in the URL (the API redacts it in logs).
+   *
+   * EventSource reconnects by itself after an error, but always to the same URL, so with
+   * a token that may have expired in the meantime. Instead we close it, wait, make one
+   * normal request (which refreshes an expired token, see request()) and open a new
+   * stream with the current token.
+   */
+  function streamEvents(path: string, { onEvent, onReconnect }: EventStreamHandlers): () => void {
+    let source: EventSource | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    let failed = false;
+
+    const connect = () => {
+      if (stopped) return;
+      source = createEventSource(`${path}?access_token=${encodeURIComponent(accessToken ?? '')}`);
+      source.onopen = () => {
+        if (failed) onReconnect?.();
+        failed = false;
+      };
+      source.onmessage = (message: MessageEvent<string>) => onEvent(JSON.parse(message.data));
+      source.onerror = () => {
+        source?.close();
+        failed = true;
+        retryTimer = setTimeout(() => {
+          // If the session can't be refreshed, request() reports it expired and the app
+          // logs out, which closes this stream. Other failures just mean "try again".
+          void request('/api/auth/me')
+            .catch(() => {})
+            .then(connect);
+        }, STREAM_RETRY_MS);
+      };
+    };
+
+    connect();
+    return () => {
+      stopped = true;
+      clearTimeout(retryTimer);
+      source?.close();
+    };
+  }
+
   return {
     request,
+    streamEvents,
     refresh,
     setAccessToken(token: string | null) {
       accessToken = token;

@@ -237,35 +237,41 @@ class FakeEventSource {
 
 describe('streamEvents', () => {
   const createEventSource = (url: string) => new FakeEventSource(url) as unknown as EventSource;
+  const ticket = (value: string) => () => json(201, { ticket: value });
 
-  it('opens the stream with the token in the URL and passes on parsed events', () => {
+  it('gets a ticket with the Bearer token, opens the stream with it and passes on events', async () => {
     FakeEventSource.instances = [];
-    const client = createApiClient({ fetch: fakeApi({}).fetch, createEventSource });
+    const api = fakeApi({ 'POST /events/ticket': [ticket('t1')] });
+    const client = createApiClient({ fetch: api.fetch, createEventSource });
     client.setAccessToken('token-1');
     const onEvent = vi.fn();
 
-    const close = client.streamEvents('/api/orgs/o1/events', { onEvent });
+    const close = client.streamEvents('/events', { onEvent });
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
     const source = FakeEventSource.instances[0]!;
     source.onmessage!({ data: '{"type":"check"}' });
     close();
 
-    expect(source.url).toBe('/api/orgs/o1/events?access_token=token-1');
+    expect(api.calls[0]).toEqual({ route: 'POST /events/ticket', authorization: 'Bearer token-1' });
+    expect(source.url).toBe('/events?ticket=t1');
+    expect(source.url).not.toContain('token-1');
     expect(onEvent).toHaveBeenCalledWith({ type: 'check' });
     expect(source.closed).toBe(true);
   });
 
-  it('after an error, refreshes an expired token and reopens with the new one', async () => {
+  it('after an error, waits and reconnects with a new ticket (refreshing an expired token)', async () => {
     vi.useFakeTimers();
     try {
       FakeEventSource.instances = [];
       const api = fakeApi({
-        'GET /api/auth/me': [unauthenticated, () => json(200, {})],
+        'POST /events/ticket': [ticket('t1'), unauthenticated, ticket('t2')],
         'POST /api/auth/refresh': [() => json(200, session('token-2'))],
       });
       const client = createApiClient({ fetch: api.fetch, createEventSource });
-      client.setAccessToken('expired');
+      client.setAccessToken('token-1');
       const onReconnect = vi.fn();
       client.streamEvents('/events', { onEvent: vi.fn(), onReconnect });
+      await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
 
       const first = FakeEventSource.instances[0]!;
       first.onopen!();
@@ -274,9 +280,35 @@ describe('streamEvents', () => {
       await vi.advanceTimersByTimeAsync(STREAM_RETRY_MS);
 
       const second = FakeEventSource.instances[1]!;
-      expect(second.url).toBe('/events?access_token=token-2');
+      expect(second.url).toBe('/events?ticket=t2');
+      expect(api.calls.at(-1)).toEqual({
+        route: 'POST /events/ticket',
+        authorization: 'Bearer token-2',
+      });
       second.onopen!();
       expect(onReconnect).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops when the user is no longer a member of the org', async () => {
+    vi.useFakeTimers();
+    try {
+      FakeEventSource.instances = [];
+      const api = fakeApi({
+        'POST /events/ticket': [
+          () => json(404, { error: { code: 'NOT_FOUND', message: 'Organisation not found' } }),
+        ],
+      });
+      const client = createApiClient({ fetch: api.fetch, createEventSource });
+      client.setAccessToken('token-1');
+
+      client.streamEvents('/events', { onEvent: vi.fn() });
+      await vi.advanceTimersByTimeAsync(STREAM_RETRY_MS * 3);
+
+      expect(FakeEventSource.instances).toHaveLength(0);
+      expect(api.calls).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }

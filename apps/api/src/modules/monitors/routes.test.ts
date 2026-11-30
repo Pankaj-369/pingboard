@@ -13,9 +13,9 @@ import {
   createUser,
 } from '../../../test/factories.js';
 import type { ErrorBody } from '../../../test/types.js';
-import { incidents } from '../../db/schema.js';
+import { checks, incidents } from '../../db/schema.js';
 import type { MembershipRole } from '../../middleware/rbac.js';
-import type { Monitor } from './service.js';
+import type { Monitor, MonitorWithStats } from './service.js';
 
 const app = buildTestApp();
 
@@ -140,6 +140,33 @@ describe('GET /monitors and /monitors/:id', () => {
     expect((list.body as { monitors: Monitor[] }).monitors.map((m) => m.id)).toContain(monitor.id);
     expect(one.status).toBe(200);
     expect(monitorOf(one.body)).toMatchObject({ id: monitor.id, name: 'Readable' });
+  });
+
+  it('includes uptime and average response time over the last 24 hours', async () => {
+    const monitor = await createMonitor({ orgId, name: 'With checks' });
+    const quiet = await createMonitor({ orgId, name: 'No checks yet' });
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000);
+    await testDb.insert(checks).values([
+      { monitorId: monitor.id, checkedAt: hoursAgo(1), ok: true, responseTimeMs: 100 },
+      { monitorId: monitor.id, checkedAt: hoursAgo(2), ok: true, responseTimeMs: 200 },
+      { monitorId: monitor.id, checkedAt: hoursAgo(3), ok: true, responseTimeMs: 301 },
+      // A timeout: counts against uptime, but has no response time to average.
+      { monitorId: monitor.id, checkedAt: hoursAgo(4), ok: false, responseTimeMs: null },
+      // Older than 24 hours: ignored.
+      { monitorId: monitor.id, checkedAt: hoursAgo(25), ok: false, responseTimeMs: 9000 },
+    ]);
+
+    const res = await request(app).get(base).set(headers.member);
+
+    const listed = (res.body as { monitors: MonitorWithStats[] }).monitors;
+    expect(listed.find((m) => m.id === monitor.id)).toMatchObject({
+      uptime24h: 75,
+      avgResponseMs24h: 200,
+    });
+    expect(listed.find((m) => m.id === quiet.id)).toMatchObject({
+      uptime24h: null,
+      avgResponseMs24h: null,
+    });
   });
 
   it('returns 404 for an unknown or malformed monitor id', async () => {

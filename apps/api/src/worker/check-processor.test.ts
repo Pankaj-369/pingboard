@@ -1,5 +1,5 @@
 // The processor against the real test database and a local HTTP server.
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testDb, testPool } from '../../test/db.js';
 import { createAlertChannel, createMonitor, createOrganization } from '../../test/factories.js';
@@ -44,8 +44,13 @@ afterAll(async () => {
   await server.close();
 });
 
+/** Oldest first. */
 const checksFor = (monitorId: string) =>
-  testDb.select().from(checks).where(eq(checks.monitorId, monitorId));
+  testDb
+    .select()
+    .from(checks)
+    .where(eq(checks.monitorId, monitorId))
+    .orderBy(asc(checks.checkedAt), asc(checks.id));
 
 const incidentsFor = (monitorId: string) =>
   testDb.select().from(incidents).where(eq(incidents.monitorId, monitorId));
@@ -193,8 +198,9 @@ describe('processCheck: incidents', () => {
     const failingChecks = (await checksFor(monitor.id)).filter((c) => !c.ok);
     expect(incident).toMatchObject({
       cause: 'Unexpected status 500 (expected 2xx or 3xx)',
-      // The incident starts at the check that crossed the threshold (the 2nd failure).
-      startedAt: failingChecks[1]!.checkedAt,
+      // The incident starts at the first failure of the streak, not at the 2nd failure that
+      // crossed the threshold.
+      startedAt: failingChecks[0]!.checkedAt,
     });
     expect(incident!.resolvedAt).not.toBeNull();
 
@@ -204,6 +210,68 @@ describe('processCheck: incidents', () => {
     expect(resolved).toMatchObject({
       incidentChanges: [{ type: 'resolved', incident: { id: incident!.id } }],
     });
+  });
+
+  it('starts the incident at the first failure of the streak (threshold 3)', async () => {
+    const monitor = await createMonitor({
+      orgId,
+      url: `${server.url}/status/500`,
+      failureThreshold: 3,
+    });
+    const check = () => processCheck(deps, { monitorId: monitor.id });
+
+    await check();
+    await check();
+    expect(await incidentsFor(monitor.id)).toHaveLength(0);
+    await check(); // 3rd failure: the incident opens
+
+    const [first, second, third] = await checksFor(monitor.id);
+    const [incident] = await incidentsFor(monitor.id);
+    expect(first!.checkedAt.getTime()).toBeLessThan(third!.checkedAt.getTime());
+    expect(incident!.startedAt).toEqual(first!.checkedAt);
+    expect(incident!.startedAt).not.toEqual(second!.checkedAt);
+  });
+
+  it('ignores failures before a success: a flapping site never opens an incident', async () => {
+    const monitor = await createMonitor({
+      orgId,
+      url: `${server.url}/status/500`,
+      failureThreshold: 3,
+    });
+    const check = () => processCheck(deps, { monitorId: monitor.id });
+
+    // fail, fail, ok, fail, fail, ok: never 3 in a row.
+    for (const path of ['/status/500', '/status/500', '/status/200']) {
+      await pointAt(monitor.id, path);
+      await check();
+    }
+    for (const path of ['/status/500', '/status/500', '/status/200']) {
+      await pointAt(monitor.id, path);
+      await check();
+    }
+
+    expect(await incidentsFor(monitor.id)).toHaveLength(0);
+    expect(await storedMonitor(monitor.id)).toMatchObject({ status: 'up', consecutiveFailures: 0 });
+  });
+
+  it('counts only the current streak when an earlier one was broken by a success', async () => {
+    const monitor = await createMonitor({
+      orgId,
+      url: `${server.url}/status/500`,
+      failureThreshold: 2,
+    });
+    const check = () => processCheck(deps, { monitorId: monitor.id });
+
+    await check(); // failure (old streak)
+    await pointAt(monitor.id, '/status/200');
+    await check(); // success breaks it
+    await pointAt(monitor.id, '/status/500');
+    await check(); // new streak, 1st failure
+    await check(); // 2nd: opens
+
+    const all = await checksFor(monitor.id);
+    const [incident] = await incidentsFor(monitor.id);
+    expect(incident!.startedAt).toEqual(all[2]!.checkedAt);
   });
 
   it('opens only one incident when two checks of the same monitor race', async () => {

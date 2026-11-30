@@ -72,10 +72,16 @@ access tokens. Generate a long random one for any real deployment.
 
 ### Organisations
 
-| Endpoint                 | Who                 |
-| ------------------------ | ------------------- |
-| `GET /api/orgs/:orgId`   | Any member          |
-| `PATCH /api/orgs/:orgId` | Owner (rename only) |
+| Endpoint                 | What it does                                              |
+| ------------------------ | --------------------------------------------------------- |
+| `GET /api/orgs/:orgId`   | The organisation and your role in it (any member)         |
+| `PATCH /api/orgs/:orgId` | Change `name` (owner only) and/or `slug` (owner or admin) |
+
+The `slug` is the status page address, `/status/<slug>`: lowercase letters, digits and
+single hyphens (not at the start or end), 3–40 characters, and not a reserved word such as
+`api`, `admin`, `status`, `login` or `www`. A slug used by another organisation returns
+`409 SLUG_TAKEN`; the unique index decides, so two orgs claiming the same slug at once get
+one `200` and one `409`. Changing the slug breaks links already shared; renaming doesn't.
 
 Non-members get `404` (the org's existence is not revealed); members without the required
 role get `403`.
@@ -156,6 +162,28 @@ TICKET=$(curl -s -X POST -H "Authorization: Bearer $TOKEN" \
 curl -N "http://localhost:3000/api/orgs/$ORG_ID/events?ticket=$TICKET"
 ```
 
+### Public status page
+
+`GET /api/public/status/:slug` needs no login. It returns:
+
+- `organization.name` and `overall`: `operational`, `partial_outage` or `major_outage`
+  (paused monitors don't count, a monitor not yet checked isn't down)
+- `monitors`: only those marked `isPublic`, each with `name`, `status`, `uptime` over 90
+  days (weighted by checks) and `days`: 90 UTC days, oldest first, each `{ date, uptime }`
+- `incidents`: open ones and those resolved in the last 90 days, public monitors only, with
+  `monitorName`, `startedAt` and `resolvedAt`
+
+Nothing else leaves the server: no ids, URLs, emails, alert channels or incident causes (a
+check error can contain host names). An unknown slug and an organisation without public
+monitors both return the same `404`, so slugs can't be probed.
+
+Daily uptime is computed in SQL per UTC day (`modules/status/daily-uptime.ts`). A day
+without checks (paused, not created yet, worker down) has `uptime: null`: no data, not 100%.
+
+Responses are cached in Redis by slug: a page for 30 s, a `404` for 10 s. `X-Cache: HIT` or
+`MISS` shows which. Changing an organisation's name or slug clears its cache entries. The
+endpoint is rate limited per IP (60 requests per minute).
+
 ### Incidents
 
 Read-only (the worker opens and resolves incidents). Any member can read.
@@ -235,7 +263,8 @@ The API and the worker are two processes built from the same code (`server.ts` a
    `DNS lookup failed: host not found`, `Connection refused` or `TLS error: ...`.
 4. In one transaction, with the monitor row locked (`SELECT … FOR UPDATE`), it stores the
    check, runs the incident state machine (`worker/incident-state.ts`) and saves the result:
-   - `failureThreshold` failures in a row → status `down`, an incident opens
+   - `failureThreshold` failures in a row → status `down`, an incident opens. It starts
+     at the first failed check of that streak, so the whole outage counts as downtime
    - the first success while `down` → status `up`, the incident is resolved
    - fewer failures in a row than the threshold change nothing (no alerts for a flapping site)
 5. After the commit it publishes a `check` event (and `incident.opened` /
@@ -276,7 +305,12 @@ Library, `npm test -w apps/web`) render the whole app against a fake API.
   checks (live) and the incident history.
 - **Alerts**: add webhook or email channels (a webhook's signing secret is shown once),
   enable/disable, send a test, delete; and the recent deliveries with their status.
-- **Settings**: rename the organisation (owner only) and the public status page link.
+- **Settings**: rename the organisation (owner only) and change the status page address
+  (owner or admin), with a preview of the new link.
+- **Status page** (`/status/:slug`, public, no login): an overall banner, each public service
+  with its status, 90 daily uptime bars (tooltip per day; arrow keys move through the days)
+  and the 90-day uptime, plus ongoing and past incidents. Days without data show as short
+  grey bars. It refreshes every minute.
 
 Members see everything read-only; admins and owners get the buttons that change things.
 

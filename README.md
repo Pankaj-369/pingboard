@@ -86,7 +86,7 @@ All under `/api/orgs/:orgId/monitors`. Any member can read; admins and owners ca
 
 | Endpoint                           | What it does                                       |
 | ---------------------------------- | -------------------------------------------------- |
-| `GET /`                            | List the org's monitors                            |
+| `GET /`                            | List the org's monitors, with 24 h stats (below)   |
 | `POST /`                           | Create a monitor                                   |
 | `GET /:monitorId`                  | Get one monitor                                    |
 | `PATCH /:monitorId`                | Change any subset of the fields below              |
@@ -102,10 +102,27 @@ default 10000), `expectedStatus` (100–599, or `null` for any 2xx/3xx), `failur
 
 A monitor in another organisation returns `404`, exactly like one that doesn't exist.
 
+The list adds `uptime24h` (percentage of successful checks in the last 24 hours) and
+`avgResponseMs24h` (mean response time of the checks that got a response); both are `null`
+when the monitor has no checks in that window. They are computed in one SQL query.
+
 **SSRF guard:** a monitor's URL must resolve only to public IP addresses. Private, loopback
 and link-local targets (e.g. `localhost`, `10.x`, `169.254.169.254`) are refused with
 `400 UNSAFE_URL`. To monitor local services during development, set
 `ALLOW_PRIVATE_TARGETS=true` in `.env` (refused when `NODE_ENV=production`).
+
+### Live events
+
+`GET /api/orgs/:orgId/events?access_token=<access token>` is a Server-Sent Events stream of
+the org's `check`, `incident.opened` and `incident.resolved` events, for any member. The
+token is a query parameter because the browser's `EventSource` can't send headers; the
+request logger redacts it. A comment line every 25 s keeps idle connections open through
+proxies. Each API process holds one Redis subscriber and subscribes to an org's channel only
+while one of its streams is open.
+
+```bash
+curl -N "http://localhost:3000/api/orgs/$ORG_ID/events?access_token=$TOKEN"
+```
 
 ### Incidents
 
@@ -227,6 +244,13 @@ A page reload loses the in-memory token, so the app calls refresh once on start 
 the session. Refreshes are single-flight: requests that hit `401` together share one
 refresh, because sending the same one-time refresh token twice would look like theft and
 log the user out everywhere.
+
+**Live dashboard.** The layout opens one event stream for the signed-in org
+(`src/lib/org-events.ts`). Each `check` event is written straight into the cached monitor
+list, so the status and "last checked" change without any polling. When the stream fails, the
+client waits 5 s, makes one normal request (which refreshes an expired token) and reopens the
+stream with the current token; after reconnecting it refetches the list once, since events
+sent while disconnected are lost.
 
 ## Repository layout
 

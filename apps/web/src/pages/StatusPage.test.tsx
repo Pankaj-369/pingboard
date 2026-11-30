@@ -78,7 +78,7 @@ describe('public status page', () => {
 
     const ongoing = (await screen.findByRole('heading', { name: 'Ongoing incidents' }))
       .parentElement!;
-    expect(within(ongoing).getByText('API was down')).toBeInTheDocument();
+    expect(within(ongoing).getByText('API is down')).toBeInTheDocument();
     const past = screen.getByRole('heading', {
       name: 'Past incidents (last 90 days)',
     }).parentElement!;

@@ -194,7 +194,9 @@ function IncidentSection({
               key={`${index}-${incident.monitorName}-${incident.startedAt}`}
               className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3 text-sm sm:px-6"
             >
-              <span className="font-medium text-zinc-900">{incident.monitorName} was down</span>
+              <span className="font-medium text-zinc-900">
+                {incident.monitorName} {incident.resolvedAt ? 'was down' : 'is down'}
+              </span>
               <span className="text-zinc-500">
                 {formatDateTime(incident.startedAt)}
                 {incident.resolvedAt

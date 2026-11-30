@@ -37,3 +37,15 @@ export const alertChannelParamsSchema = z.object({ channelId: z.uuid() });
 
 export type CreateAlertChannelInput = z.infer<typeof createAlertChannelSchema>;
 export type UpdateAlertChannelInput = z.infer<typeof updateAlertChannelSchema>;
+
+export const DELIVERY_LIST_LIMIT = { default: 50, max: 100 } as const;
+
+/** `?limit=N` for the recent deliveries. */
+export const listDeliveriesQuerySchema = z.object({
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(DELIVERY_LIST_LIMIT.max)
+    .default(DELIVERY_LIST_LIMIT.default),
+});

@@ -1,6 +1,12 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
-import { alertChannels, type AlertChannelConfig } from '../../db/schema.js';
+import {
+  alertChannels,
+  alertDeliveries,
+  incidents,
+  monitors,
+  type AlertChannelConfig,
+} from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { assertSafeUrl, type UrlSafetyOptions } from '../../lib/url-safety.js';
 import { generateWebhookSecret } from '../../lib/webhook-signature.js';
@@ -149,4 +155,56 @@ export async function sendTestNotification(
     const message = error instanceof Error ? error.message : 'Delivery failed';
     throw new AppError(502, 'DELIVERY_FAILED', message);
   }
+}
+
+/** A delivery with what the alerts page shows next to it. No channel config, so no secrets. */
+export interface DeliveryWithContext {
+  id: string;
+  event: (typeof alertDeliveries.$inferSelect)['event'];
+  status: (typeof alertDeliveries.$inferSelect)['status'];
+  attempts: number;
+  lastError: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  channelId: string;
+  channelName: string;
+  channelType: AlertChannel['type'];
+  incidentId: string;
+  monitorId: string;
+  monitorName: string;
+}
+
+/**
+ * The org's most recent alert deliveries across all channels, newest first. Deliveries
+ * belong to an org through their channel, so the join on alert_channels.org_id is the
+ * tenant filter.
+ */
+export async function listRecentDeliveries(
+  db: Database,
+  orgId: string,
+  limit: number,
+): Promise<DeliveryWithContext[]> {
+  return db
+    .select({
+      id: alertDeliveries.id,
+      event: alertDeliveries.event,
+      status: alertDeliveries.status,
+      attempts: alertDeliveries.attempts,
+      lastError: alertDeliveries.lastError,
+      createdAt: alertDeliveries.createdAt,
+      updatedAt: alertDeliveries.updatedAt,
+      channelId: alertChannels.id,
+      channelName: alertChannels.name,
+      channelType: alertChannels.type,
+      incidentId: incidents.id,
+      monitorId: monitors.id,
+      monitorName: monitors.name,
+    })
+    .from(alertDeliveries)
+    .innerJoin(alertChannels, eq(alertDeliveries.channelId, alertChannels.id))
+    .innerJoin(incidents, eq(alertDeliveries.incidentId, incidents.id))
+    .innerJoin(monitors, eq(incidents.monitorId, monitors.id))
+    .where(eq(alertChannels.orgId, orgId))
+    .orderBy(desc(alertDeliveries.createdAt), desc(alertDeliveries.id))
+    .limit(limit);
 }

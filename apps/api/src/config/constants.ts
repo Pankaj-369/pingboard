@@ -48,3 +48,6 @@ export const ALERT_WORKER_CONCURRENCY = 5;
  * connection that has been silent for a while; this keeps quiet streams alive.
  */
 export const SSE_HEARTBEAT_MS = 25_000;
+
+/** How long a live-events ticket can wait to be used. It only bridges two requests. */
+export const SSE_TICKET_TTL_SECONDS = 30;

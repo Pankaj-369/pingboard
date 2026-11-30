@@ -66,7 +66,7 @@ describe('monitors dashboard', () => {
     const { openStream } = renderApp('/monitors', api);
     await rowOf('Homepage');
 
-    await waitFor(() => expect(openStream()?.url).toBe('/api/orgs/o1/events?access_token=token-1'));
+    await waitFor(() => expect(openStream()?.url).toBe('/api/orgs/o1/events?ticket=ticket-1'));
     openStream()!.emit({
       type: 'check',
       monitorId: 'm1',

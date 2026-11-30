@@ -166,23 +166,42 @@ export function createApiClient({
   }
 
   /**
-   * Opens a Server-Sent Events stream; returns the function that closes it. EventSource
-   * can't send headers, so the access token goes in the URL (the API redacts it in logs).
+   * Opens a Server-Sent Events stream at `path`; returns the function that closes it.
    *
-   * EventSource reconnects by itself after an error, but always to the same URL, so with
-   * a token that may have expired in the meantime. Instead we close it, wait, make one
-   * normal request (which refreshes an expired token, see request()) and open a new
-   * stream with the current token.
+   * EventSource can't send headers, so each connection first asks for a single-use ticket
+   * at `POST <path>/ticket` with a normal request (Bearer token, refreshed on 401 like any
+   * other) and then opens `<path>?ticket=...`. The access token never appears in a URL.
+   *
+   * EventSource would reconnect by itself after an error, but with the same URL, i.e. a
+   * ticket that is already used. So we close it and connect again with a new ticket.
    */
   function streamEvents(path: string, { onEvent, onReconnect }: EventStreamHandlers): () => void {
     let source: EventSource | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
+    // Set after a failure, so the next successful open can report "you may have missed events".
     let failed = false;
 
-    const connect = () => {
+    const retryLater = () => {
+      failed = true;
+      retryTimer = setTimeout(() => void connect(), STREAM_RETRY_MS);
+    };
+
+    async function connect() {
       if (stopped) return;
-      source = createEventSource(`${path}?access_token=${encodeURIComponent(accessToken ?? '')}`);
+      let ticket: string;
+      try {
+        ({ ticket } = await request<{ ticket: string }>(`${path}/ticket`, { method: 'POST' }));
+      } catch (error) {
+        // Logged out (401) or no longer a member (403/404): retrying can't help. Anything
+        // else (offline, 5xx, rate limited) is worth another try.
+        if (error instanceof ApiError && [401, 403, 404].includes(error.status)) return;
+        retryLater();
+        return;
+      }
+      if (stopped) return;
+
+      source = createEventSource(`${path}?ticket=${encodeURIComponent(ticket)}`);
       source.onopen = () => {
         if (failed) onReconnect?.();
         failed = false;
@@ -190,18 +209,11 @@ export function createApiClient({
       source.onmessage = (message: MessageEvent<string>) => onEvent(JSON.parse(message.data));
       source.onerror = () => {
         source?.close();
-        failed = true;
-        retryTimer = setTimeout(() => {
-          // If the session can't be refreshed, request() reports it expired and the app
-          // logs out, which closes this stream. Other failures just mean "try again".
-          void request('/api/auth/me')
-            .catch(() => {})
-            .then(connect);
-        }, STREAM_RETRY_MS);
+        retryLater();
       };
-    };
+    }
 
-    connect();
+    void connect();
     return () => {
       stopped = true;
       clearTimeout(retryTimer);

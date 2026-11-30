@@ -36,6 +36,11 @@ export function createFakeApi(handlers: Record<string, Handler>) {
   const requests: { route: string; body: unknown; authorization?: string }[] = [];
   const fetch = (path: string, init: RequestInit = {}) => {
     const route = `${init.method ?? 'GET'} ${path}`;
+    // Every signed-in page opens the live-events stream; give it a ticket by default.
+    if (!handlers[route] && route.endsWith('/events/ticket')) {
+      requests.push({ route, body: undefined });
+      return Promise.resolve(json(201, { ticket: 'ticket-1' }));
+    }
     const body: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
     const headers = (init.headers ?? {}) as Record<string, string>;
     requests.push({ route, body, authorization: headers.authorization });

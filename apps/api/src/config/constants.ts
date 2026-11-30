@@ -58,3 +58,13 @@ export const SSE_TICKET_TTL_SECONDS = 30;
  * this time, even though an open stream is never re-authorised by itself.
  */
 export const SSE_MAX_AGE_MS = 10 * 60 * 1000;
+
+/**
+ * Public status page cache: a found page for 30 s (visitors may see data up to 30 s old,
+ * but a popular page costs one database read per 30 s), a "not found" for 10 s (a slug
+ * created a moment ago appears quickly, random slugs still can't hammer the database).
+ */
+export const STATUS_PAGE_CACHE_SECONDS = { found: 30, notFound: 10 } as const;
+
+/** Public status page requests allowed per IP per window. Generous for people, not for scripts. */
+export const PUBLIC_RATE_LIMIT = { limit: 60, windowMs: 60 * 1000 };

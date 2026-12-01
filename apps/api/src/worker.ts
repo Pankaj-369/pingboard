@@ -18,15 +18,18 @@ import { createAlertEnqueuer, requeuePendingDeliveries } from './modules/alerts/
 import { createMailer, createNotifier } from './modules/alerts/notifier.js';
 import { processAlert, type AlertOutcome } from './worker/alert-processor.js';
 import { processCheck, type CheckOutcome } from './worker/check-processor.js';
+import { processMaintenance } from './worker/maintenance.js';
 import {
   ALERTS_QUEUE,
   CHECKS_QUEUE,
   createAlertsQueue,
   createChecksQueue,
+  createMaintenanceQueue,
+  MAINTENANCE_QUEUE,
   type AlertJobData,
   type CheckJobData,
 } from './worker/queues.js';
-import { createMonitorScheduler } from './worker/scheduler.js';
+import { createMonitorScheduler, scheduleMaintenance } from './worker/scheduler.js';
 
 const log = logger.child({ process: 'worker' });
 
@@ -110,12 +113,32 @@ alertWorker.on('error', (error) => {
   log.error({ err: error }, 'Alert worker error');
 });
 
+// The daily roll-up and retention job. Concurrency 1: two runs at once would only
+// compete for the same rows.
+const maintenanceQueue = createMaintenanceQueue(redis);
+const maintenanceWorker = new Worker(MAINTENANCE_QUEUE, () => processMaintenance({ db, log }), {
+  connection: redis,
+  concurrency: 1,
+});
+maintenanceWorker.on('failed', (_job, error) => {
+  log.error({ err: error }, 'Daily maintenance failed');
+});
+maintenanceWorker.on('error', (error) => {
+  log.error({ err: error }, 'Maintenance worker error');
+});
+
 registerShutdown(
   [
     // Stop taking jobs and wait for the checks and alerts in progress, both at once so
     // the slowest check (30 s) and the slowest webhook (10 s) don't add up.
-    { name: 'workers', run: () => Promise.all([worker.close(), alertWorker.close()]) },
-    { name: 'queues', run: () => Promise.all([checksQueue.close(), alertsQueue.close()]) },
+    {
+      name: 'workers',
+      run: () => Promise.all([worker.close(), alertWorker.close(), maintenanceWorker.close()]),
+    },
+    {
+      name: 'queues',
+      run: () => Promise.all([checksQueue.close(), alertsQueue.close(), maintenanceQueue.close()]),
+    },
     { name: 'redis', run: () => redis.quit() },
     { name: 'publisher redis', run: () => publisherRedis.quit() },
     { name: 'database', run: () => pool.end() },
@@ -131,6 +154,7 @@ registerShutdown(
 try {
   const summary = await scheduler.syncAll(db);
   const pendingAlerts = await requeuePendingDeliveries(db, alerts);
+  await scheduleMaintenance(maintenanceQueue);
   log.info(
     { ...summary, pendingAlerts, concurrency: WORKER_CONCURRENCY },
     'Worker started, schedulers synced',

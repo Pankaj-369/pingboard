@@ -37,3 +37,13 @@ export type AlertsQueue = Queue<AlertJobData, unknown>;
 export function createAlertsQueue(connection: ConnectionOptions): AlertsQueue {
   return new Queue<AlertJobData, unknown>(ALERTS_QUEUE, { connection });
 }
+
+/** Housekeeping: the daily roll-up and retention job. One job a day, never concurrent. */
+export const MAINTENANCE_QUEUE = 'maintenance';
+export const MAINTENANCE_JOB = 'daily-maintenance';
+
+export type MaintenanceQueue = Queue<Record<string, never>, unknown>;
+
+export function createMaintenanceQueue(connection: ConnectionOptions): MaintenanceQueue {
+  return new Queue<Record<string, never>, unknown>(MAINTENANCE_QUEUE, { connection });
+}

@@ -36,17 +36,18 @@ curl http://localhost:3000/readyz    # {"status":"ok","checks":{"database":"ok",
 
 ## Scripts
 
-| Command               | What it does                                    |
-| --------------------- | ----------------------------------------------- |
-| `npm run dev`         | API, check worker and web app in watch mode     |
-| `npm test`            | All tests (needs `docker compose up -d`)        |
-| `npm run typecheck`   | `tsc --noEmit` in every workspace               |
-| `npm run lint`        | ESLint across the repo                          |
-| `npm run format`      | Format with Prettier (`format:check` too)       |
-| `npm run build`       | Production builds                               |
-| `npm run db:migrate`  | Apply pending migrations to `DATABASE_URL`      |
-| `npm run db:generate` | Create a migration after editing `db/schema.ts` |
-| `npm run db:studio`   | Browse the database in Drizzle Studio           |
+| Command                 | What it does                                       |
+| ----------------------- | -------------------------------------------------- |
+| `npm run dev`           | API, check worker and web app in watch mode        |
+| `npm test`              | All tests (needs `docker compose up -d`)           |
+| `npm run test:coverage` | All tests with a coverage summary (and thresholds) |
+| `npm run typecheck`     | `tsc --noEmit` in every workspace                  |
+| `npm run lint`          | ESLint across the repo                             |
+| `npm run format`        | Format with Prettier (`format:check` too)          |
+| `npm run build`         | Production builds                                  |
+| `npm run db:migrate`    | Apply pending migrations to `DATABASE_URL`         |
+| `npm run db:generate`   | Create a migration after editing `db/schema.ts`    |
+| `npm run db:studio`     | Browse the database in Drizzle Studio              |
 
 Tests use a separate database (`DATABASE_URL_TEST`) and Redis db 1. They apply migrations
 automatically and empty the tables before each test file, so dev data is never touched.
@@ -182,8 +183,10 @@ Nothing else leaves the server: no ids, URLs, emails, alert channels or incident
 check error can contain host names). An unknown slug and an organisation without public
 monitors both return the same `404`, so slugs can't be probed.
 
-Daily uptime is computed in SQL per UTC day (`modules/status/daily-uptime.ts`). A day
-without checks (paused, not created yet, worker down) has `uptime: null`: no data, not 100%.
+Daily uptime comes from the `daily_monitor_stats` roll-up for complete days and from raw
+checks for today (`modules/status/daily-uptime.ts`), so the 90 days survive raw checks being
+deleted after 30. A day without checks (paused, not created yet, worker down) has
+`uptime: null`: no data, not 100%.
 
 Responses are cached in Redis by slug: a page for 30 s, a `404` for 10 s. `X-Cache: HIT` or
 `MISS` shows which. Changing an organisation's name or slug, renaming or deleting a public
@@ -219,8 +222,8 @@ All under `/api/orgs/:orgId/alert-channels`. Any member can read; admins and own
 
 Creating a webhook channel returns its signing `secret` once. It is never shown again, and
 webhook URLs are shown only as their origin (`https://hooks.slack.com/…`), because Slack and
-Discord webhook URLs are credentials themselves. The secret is stored encrypted (see
-[Security](#security)). Webhook URLs get the same SSRF guard as monitor URLs.
+Discord webhook URLs are credentials themselves. The URL and the secret are both stored
+encrypted (see [Security](#security)). Webhook URLs get the same SSRF guard as monitor URLs.
 
 **Webhooks** are `POST`ed as JSON:
 
@@ -291,6 +294,39 @@ The API and the worker are two processes built from the same code (`server.ts` a
 8. On startup the worker rebuilds every scheduler from the database, which is the source of
    truth, so Redis can be wiped or out of date without losing monitors. It also re-queues
    every delivery still `pending`.
+9. Every check and every alert attempt logs one JSON line with stable fields (`monitorId`,
+   `ok`, `statusCode`, `responseTimeMs`, `errorCode`; `deliveryId`, `channelType`,
+   `attempt`, `status`). URLs and free-text errors are never logged, only codes.
+
+### Daily maintenance (roll-up and retention)
+
+A job scheduler on the `maintenance` queue runs once a day at 00:15 UTC (late enough for
+checks started just before midnight to be stored). `worker/maintenance.ts`:
+
+1. **Roll-up:** every complete UTC day that isn't rolled up yet becomes one
+   `daily_monitor_stats` row per monitor: checks, successful checks, uptime %, average and
+   p95 response time (`percentile_cont` in SQL). Today is never rolled up. The first run
+   backfills all history; the upsert makes reruns harmless.
+2. **Retention**, in batches of 5,000 rows so no lock is held for long: raw checks older than
+   30 days, but **only for days already rolled up**; refresh tokens that expired or were
+   revoked more than 30 days ago; alert deliveries older than 90 days.
+
+It logs one line with the counts.
+
+### Metrics
+
+Prometheus text format (via `prom-client`), behind `Authorization: Bearer $METRICS_TOKEN`
+(required in production; without it the endpoints answer `404`):
+
+| Where                  | Metrics                                                                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| API `GET /metrics`     | `pingboard_queue_jobs{queue,state}` (waiting, active, failed), `pingboard_alert_deliveries{status}`, `pingboard_open_incidents` |
+| worker `:9464/metrics` | `pingboard_checks_total{result,error_code}`, `pingboard_check_duration_seconds` (histogram)                                     |
+
+The worker is a separate process and its counters live in its memory, so it serves them on
+its own port (`WORKER_METRICS_PORT`) and Prometheus scrapes both targets. The API's numbers
+are read from the database and queues at scrape time. Both also export Node's process
+metrics (`pingboard_api_*`, `pingboard_worker_*`).
 
 Both processes shut down gracefully on `SIGTERM`/`SIGINT`. The API stops accepting requests,
 and the worker waits for the checks and alerts in progress (up to 35 s). Then both close the
@@ -304,10 +340,11 @@ queues, Redis and the database pool.
   connects to exactly the address that was checked. So a name that was public when the
   monitor was created but points at `10.0.0.5` later (DNS rebinding), or a redirect to
   `169.254.169.254`, fails the check without a request ever being sent.
-- **Encrypted webhook secrets.** Signing secrets are stored as
-  `enc:v<key version>:<iv>:<tag>:<ciphertext>` (AES-256-GCM, key `ALERT_SECRET_KEY`). Only
-  the notifier decrypts them, at send time. `npm run db:migrate` encrypts any plaintext
-  secret left from before and re-encrypts secrets from an older key version.
+- **Encrypted webhook URLs and secrets.** Both are stored as
+  `enc:v<key version>:<iv>:<tag>:<ciphertext>` (AES-256-GCM, key `ALERT_SECRET_KEY`). The
+  notifier decrypts them at send time; the API decrypts the URL only to show its origin.
+  `npm run db:migrate` encrypts any plaintext value left from before and re-encrypts values
+  from an older key version.
   **Rotating the key:** set the new key in `ALERT_SECRET_KEY`, raise
   `ALERT_SECRET_KEY_VERSION`, put the old one in `ALERT_SECRET_PREVIOUS_KEYS` as
   `"<old version>:<old key>"`, run `npm run db:migrate`, then remove the old key.

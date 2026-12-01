@@ -12,7 +12,10 @@ import { logger } from './lib/logger.js';
 import { createOrgEventPublisher } from './lib/org-events.js';
 import { createRedis } from './lib/redis.js';
 import { keyringFromEnv } from './lib/secret-box.js';
+import { createMetricsApp, createWorkerMetrics } from './lib/metrics.js';
 import { createSafeDispatcher } from './lib/url-safety.js';
+import { collectDefaultMetrics } from 'prom-client';
+import type { Server } from 'node:http';
 import { registerShutdown } from './lib/shutdown.js';
 import { createAlertEnqueuer, requeuePendingDeliveries } from './modules/alerts/deliveries.js';
 import { createMailer, createNotifier } from './modules/alerts/notifier.js';
@@ -63,9 +66,22 @@ const worker = new Worker<CheckJobData, CheckOutcome>(
   { connection: redis, concurrency: WORKER_CONCURRENCY },
 );
 
-// Each check outcome is logged by processCheck itself; here only incident changes.
+const metrics = createWorkerMetrics();
+collectDefaultMetrics({ register: metrics.registry, prefix: 'pingboard_worker_' });
+// The worker's counters on their own small port (see lib/metrics.ts for why). Only with
+// a token: without one there is nothing to protect them with.
+let metricsServer: Server | undefined;
+if (env.METRICS_TOKEN) {
+  metricsServer = createMetricsApp(metrics.registry, env.METRICS_TOKEN).listen(
+    env.WORKER_METRICS_PORT,
+    () => log.info({ port: env.WORKER_METRICS_PORT }, 'Worker metrics listening'),
+  );
+}
+
+// Each check outcome is logged by processCheck itself; here metrics and incident changes.
 worker.on('completed', (_job, outcome) => {
   if (outcome.status !== 'checked') return;
+  metrics.recordCheck({ ...outcome.result, durationMs: outcome.durationMs });
   for (const { type, incident } of outcome.incidentChanges) {
     log.info({ monitorId: outcome.monitorId, incidentId: incident.id }, `Incident ${type}`);
   }
@@ -127,6 +143,13 @@ registerShutdown(
     { name: 'publisher redis', run: () => publisherRedis.quit() },
     { name: 'database', run: () => pool.end() },
     { name: 'http pool', run: () => dispatcher.close() },
+    {
+      name: 'metrics server',
+      run: () =>
+        new Promise<void>((resolve) =>
+          metricsServer ? metricsServer.close(() => resolve()) : resolve(),
+        ),
+    },
   ],
   log,
   WORKER_SHUTDOWN_TIMEOUT_MS,

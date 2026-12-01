@@ -53,6 +53,13 @@ const envSchema = z
     // client IP is the socket address and X-Forwarded-For is ignored, so nobody can fake
     // their IP to dodge rate limits. 1 behind Caddy, so the real client IP is used.
     TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+    // Bearer token for GET /metrics (API) and the worker's metrics port. Required in
+    // production; without it (development) the metrics endpoints answer 404.
+    METRICS_TOKEN: optionalText.pipe(
+      z.string().min(24, 'must be at least 24 characters').optional(),
+    ),
+    // Port of the worker's own /metrics endpoint (only started when METRICS_TOKEN is set).
+    WORKER_METRICS_PORT: z.coerce.number().int().min(1).max(65535).default(9464),
   })
   .refine((env) => !(env.NODE_ENV === 'production' && env.ALLOW_PRIVATE_TARGETS), {
     message: 'must not be true in production',
@@ -64,6 +71,10 @@ const envSchema = z
       (env.ALERT_SECRET_KEY !== undefined && env.ALERT_SECRET_KEY !== DEV_ALERT_SECRET_KEY),
     { message: 'must be set to a real key in production', path: ['ALERT_SECRET_KEY'] },
   )
+  .refine((env) => env.NODE_ENV !== 'production' || env.METRICS_TOKEN !== undefined, {
+    message: 'must be set in production',
+    path: ['METRICS_TOKEN'],
+  })
   .transform((env) => ({ ...env, ALERT_SECRET_KEY: env.ALERT_SECRET_KEY ?? DEV_ALERT_SECRET_KEY }));
 
 export type Env = z.infer<typeof envSchema>;

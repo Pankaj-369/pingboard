@@ -7,9 +7,11 @@ import { createMailer, createNotifier } from './modules/alerts/notifier.js';
 import { createOrgEventPublisher, createOrgEventSubscriber } from './lib/org-events.js';
 import { createRedis } from './lib/redis.js';
 import { keyringFromEnv } from './lib/secret-box.js';
+import { createApiMetrics } from './lib/metrics.js';
 import { createSafeDispatcher } from './lib/url-safety.js';
+import { collectDefaultMetrics } from 'prom-client';
 import { registerShutdown } from './lib/shutdown.js';
-import { createChecksQueue } from './worker/queues.js';
+import { createAlertsQueue, createChecksQueue } from './worker/queues.js';
 import { createMonitorScheduler } from './worker/scheduler.js';
 
 const { db, pool } = createDatabase(env.DATABASE_URL);
@@ -17,6 +19,10 @@ const redis = createRedis(env.REDIS_URL);
 // The API only adds and removes job schedulers; the worker process runs the checks.
 const checksQueue = createChecksQueue(redis);
 const scheduler = createMonitorScheduler(checksQueue);
+// Only read by /metrics (queue depth); the API never adds alert jobs itself.
+const alertsQueue = createAlertsQueue(redis);
+const metrics = createApiMetrics({ db, queues: [checksQueue, alertsQueue] });
+collectDefaultMetrics({ register: metrics, prefix: 'pingboard_api_' });
 
 // For "send a test notification"; incident alerts are sent by the worker.
 const secrets = keyringFromEnv(env);
@@ -32,12 +38,18 @@ const orgEvents = createOrgEventSubscriber(createRedis(env.REDIS_URL));
 
 const events = createOrgEventPublisher(redis, logger);
 
-const server = buildApp({ db, redis, scheduler, notifier, orgEvents, events, secrets }).listen(
-  env.PORT,
-  () => {
-    logger.info({ port: env.PORT, env: env.NODE_ENV }, 'API listening');
-  },
-);
+const server = buildApp({
+  db,
+  redis,
+  scheduler,
+  notifier,
+  orgEvents,
+  events,
+  secrets,
+  metrics,
+}).listen(env.PORT, () => {
+  logger.info({ port: env.PORT, env: env.NODE_ENV }, 'API listening');
+});
 
 // Docker sends SIGTERM on stop: stop accepting requests, let in-flight ones finish,
 // then close connections. The queue goes before Redis because it uses that connection.
@@ -53,7 +65,7 @@ registerShutdown(
         }),
     },
     { name: 'event subscriber', run: () => orgEvents.close() },
-    { name: 'queue', run: () => checksQueue.close() },
+    { name: 'queues', run: () => Promise.all([checksQueue.close(), alertsQueue.close()]) },
     { name: 'redis', run: () => redis.quit() },
     { name: 'database', run: () => pool.end() },
   ],

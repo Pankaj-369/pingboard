@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { testDb, testKeyring } from '../../test/db.js';
 import { createOrganization } from '../../test/factories.js';
 import { decryptSecret, keyringFromEnv, keyVersionOf } from '../lib/secret-box.js';
@@ -9,6 +9,11 @@ import { alertChannels } from './schema.js';
 let orgId: string;
 beforeAll(async () => {
   orgId = (await createOrganization()).id;
+});
+// The rotation test leaves a value encrypted with a key only it knows. The next test run's
+// migration step (global setup) would rightly refuse to touch it, so clean up.
+afterAll(async () => {
+  await testDb.delete(alertChannels);
 });
 
 /** Inserts a channel row as-is, bypassing the factory's encryption (an old plaintext row). */

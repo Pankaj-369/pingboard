@@ -1,3 +1,4 @@
+import { Registry } from 'prom-client';
 import { Redis } from 'ioredis';
 import request from 'supertest';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -22,6 +23,7 @@ describe('GET /readyz', () => {
       orgEvents: testOrgEvents,
       events: testEvents,
       secrets: testKeyring,
+      metrics: new Registry(),
     });
 
     const res = await request(app).get('/readyz');
@@ -50,6 +52,7 @@ describe('GET /readyz', () => {
         orgEvents: testOrgEvents,
         events: testEvents,
         secrets: testKeyring,
+        metrics: new Registry(),
       });
 
       const res = await request(app).get('/readyz');

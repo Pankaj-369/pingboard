@@ -20,6 +20,8 @@ import {
 const TEST_AUTH_RATE_LIMIT = { limit: 10_000, windowMs: 60_000 };
 /** Likewise for the public status page; its own test passes a tiny one. */
 const TEST_PUBLIC_RATE_LIMIT = { limit: 10_000, windowMs: 60_000 };
+/** The other limits too; rate-limit.test.ts passes tiny ones. */
+const GENEROUS = { limit: 10_000, windowMs: 60_000 };
 
 /**
  * Fake DNS for the SSRF guard, so tests never depend on the network:
@@ -47,6 +49,9 @@ export function buildTestApp(options: AppOptions = {}): Express {
     {
       authRateLimit: TEST_AUTH_RATE_LIMIT,
       publicRateLimit: TEST_PUBLIC_RATE_LIMIT,
+      apiRateLimit: GENEROUS,
+      channelTestRateLimit: GENEROUS,
+      eventsRateLimit: GENEROUS,
       resolveHost: fakeResolveHost,
       ...options,
     },

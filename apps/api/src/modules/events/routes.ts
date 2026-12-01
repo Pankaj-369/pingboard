@@ -4,6 +4,7 @@ import type { AppDeps } from '../../app.js';
 import { SSE_HEARTBEAT_MS } from '../../config/constants.js';
 import { AppError } from '../../lib/errors.js';
 import { getUserId, requireAuth } from '../../middleware/auth.js';
+import { createRateLimiter, type RateLimitOptions } from '../../middleware/rate-limit.js';
 import { createRequireRole, getMembership, ROLES } from '../../middleware/rbac.js';
 import { issueTicket, redeemTicket } from './service.js';
 
@@ -19,14 +20,22 @@ const invalidTicket = () =>
  * SSE is a normal HTTP response that never ends: each event is a `data: <json>` block
  * followed by a blank line, and lines starting with `:` are comments the browser ignores.
  */
-export function eventsRouter({ db, redis, orgEvents }: AppDeps, maxAgeMs: number): Router {
+export function eventsRouter(
+  { db, redis, orgEvents }: AppDeps,
+  maxAgeMs: number,
+  rateLimit: RateLimitOptions,
+): Router {
   const router = Router({ mergeParams: true });
+  // Tickets per user (the request is authenticated); streams per IP (it isn't, yet).
+  const ticketLimiter = createRateLimiter(redis, 'events-ticket', rateLimit, getUserId);
+  const streamLimiter = createRateLimiter(redis, 'events-stream', rateLimit);
 
   // Step 1: a normal authenticated request (Bearer token, membership checked) gets a
   // single-use ticket for this org.
   router.post(
     '/ticket',
     requireAuth,
+    ticketLimiter,
     createRequireRole(db)(...ROLES.anyMember),
     async (req, res) => {
       const ticket = await issueTicket(redis, {
@@ -39,7 +48,7 @@ export function eventsRouter({ db, redis, orgEvents }: AppDeps, maxAgeMs: number
 
   // Step 2: EventSource opens the stream with ?ticket=. The ticket is used up here and
   // decides the org; the :orgId in the URL only has to agree with it.
-  router.get('/', async (req, res) => {
+  router.get('/', streamLimiter, async (req, res) => {
     const query = streamQuerySchema.safeParse(req.query);
     if (!query.success) throw invalidTicket();
     const ticket = await redeemTicket(redis, query.data.ticket);

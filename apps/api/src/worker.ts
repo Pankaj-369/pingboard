@@ -11,6 +11,8 @@ import { createDatabase } from './db/client.js';
 import { logger } from './lib/logger.js';
 import { createOrgEventPublisher } from './lib/org-events.js';
 import { createRedis } from './lib/redis.js';
+import { keyringFromEnv } from './lib/secret-box.js';
+import { createSafeDispatcher } from './lib/url-safety.js';
 import { registerShutdown } from './lib/shutdown.js';
 import { createAlertEnqueuer, requeuePendingDeliveries } from './modules/alerts/deliveries.js';
 import { createMailer, createNotifier } from './modules/alerts/notifier.js';
@@ -41,11 +43,19 @@ const publisherRedis = createRedis(env.REDIS_URL);
 const events = createOrgEventPublisher(publisherRedis, log);
 const alertsQueue = createAlertsQueue(redis);
 const alerts = createAlertEnqueuer(alertsQueue, log);
-const notifier = createNotifier({ mailer: createMailer(env, log), from: env.SMTP_FROM });
+// Every outgoing request (checks and webhooks) goes through this pool, which refuses
+// private addresses at connection time.
+const dispatcher = createSafeDispatcher({ allowPrivate: env.ALLOW_PRIVATE_TARGETS });
+const notifier = createNotifier({
+  mailer: createMailer(env, log),
+  from: env.SMTP_FROM,
+  dispatcher,
+  secrets: keyringFromEnv(env),
+});
 
 const worker = new Worker<CheckJobData, CheckOutcome>(
   CHECKS_QUEUE,
-  (job) => processCheck({ db, events, alerts }, job.data),
+  (job) => processCheck({ db, events, alerts, dispatcher }, job.data),
   // Checks mostly wait on the network, so one process can run many at once.
   { connection: redis, concurrency: WORKER_CONCURRENCY },
 );
@@ -109,6 +119,7 @@ registerShutdown(
     { name: 'redis', run: () => redis.quit() },
     { name: 'publisher redis', run: () => publisherRedis.quit() },
     { name: 'database', run: () => pool.end() },
+    { name: 'http pool', run: () => dispatcher.close() },
   ],
   log,
   WORKER_SHUTDOWN_TIMEOUT_MS,

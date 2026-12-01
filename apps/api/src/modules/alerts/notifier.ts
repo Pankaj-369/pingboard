@@ -2,8 +2,10 @@
 // alerts worker for incident alerts and by the API for "send a test notification".
 import nodemailer from 'nodemailer';
 import type { Logger } from 'pino';
+import { fetch, type Dispatcher, type Response } from 'undici';
 import type { Env } from '../../config/env.js';
 import type { AlertChannelConfig } from '../../db/schema.js';
+import { decryptSecret, type SecretKeyring } from '../../lib/secret-box.js';
 import { SIGNATURE_HEADER, signWebhook, TIMESTAMP_HEADER } from '../../lib/webhook-signature.js';
 import { describeCheckError } from '../../worker/check-executor.js';
 import { toWebhookPayload, type Notification } from './notification.js';
@@ -35,18 +37,24 @@ export interface NotifierOptions {
   mailer: Mailer;
   /** Sender address for emails, e.g. "Pingboard <alerts@example.com>". */
   from: string;
+  /** SSRF-guarded connection pool for webhooks (createSafeDispatcher). */
+  dispatcher: Dispatcher;
+  /** Decrypts webhook signing secrets, which are stored encrypted. */
+  secrets: SecretKeyring;
   now?: () => Date;
 }
 
 export function createNotifier({
   mailer,
   from,
+  dispatcher,
+  secrets,
   now = () => new Date(),
 }: NotifierOptions): Notifier {
   return {
     async send(channel, notification) {
       if (channel.type === 'webhook' && 'url' in channel.config) {
-        await sendWebhook(channel.config, notification, now());
+        await sendWebhook(dispatcher, secrets, channel.config, notification, now());
       } else if (channel.type === 'email' && 'to' in channel.config) {
         await sendEmail(mailer, from, channel.config.to, notification);
       } else {
@@ -57,10 +65,22 @@ export function createNotifier({
 }
 
 async function sendWebhook(
-  { url, secret }: { url: string; secret: string },
+  dispatcher: Dispatcher,
+  keyring: SecretKeyring,
+  { url, secret: encryptedSecret }: { url: string; secret: string },
   notification: Notification,
   sentAt: Date,
 ): Promise<void> {
+  // The only place the plaintext secret exists: decrypted for this one signature, never
+  // stored, logged or returned.
+  let secret: string;
+  try {
+    secret = decryptSecret(encryptedSecret, keyring);
+  } catch {
+    throw new DeliveryError(
+      'Could not decrypt the webhook signing secret (check ALERT_SECRET_KEY)',
+    );
+  }
   const body = JSON.stringify(toWebhookPayload(notification, sentAt));
   const timestamp = String(Math.floor(sentAt.getTime() / 1000));
 
@@ -81,6 +101,7 @@ async function sendWebhook(
       // host the user never entered, e.g. an internal address.
       redirect: 'manual',
       signal: controller.signal,
+      dispatcher,
     });
     // We only need the status; free the connection.
     await response.body?.cancel();

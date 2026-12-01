@@ -23,10 +23,10 @@ function channelIdOf(req: Request): string {
 
 /** Mounted at /api/orgs/:orgId/alert-channels. Members read; admins and owners write. */
 export function alertChannelsRouter(
-  { db, notifier }: AppDeps,
+  { db, notifier, secrets }: AppDeps,
   urlSafety: UrlSafetyOptions,
 ): Router {
-  const writeDeps: alertService.ChannelWriteDeps = { db, urlSafety };
+  const writeDeps: alertService.ChannelWriteDeps = { db, urlSafety, secrets };
   const router = Router({ mergeParams: true });
   const requireRole = createRequireRole(db);
   const canRead = requireRole(...ROLES.anyMember);

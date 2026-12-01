@@ -7,6 +7,7 @@ import {
   testNotifier,
   testOrgEvents,
   testEvents,
+  testKeyring,
 } from '../test/db.js';
 import type { ErrorBody } from '../test/types.js';
 import { buildApp } from './app.js';
@@ -18,6 +19,7 @@ const app = buildApp({
   notifier: testNotifier,
   orgEvents: testOrgEvents,
   events: testEvents,
+  secrets: testKeyring,
 });
 
 describe('GET /healthz', () => {

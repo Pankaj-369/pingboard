@@ -2,6 +2,7 @@
 // the latest schema. Each test file then only needs to empty the tables.
 import pg from 'pg';
 import { runMigrations } from '../src/db/run-migrations.js';
+import { DEV_ALERT_SECRET_KEY, keyringFromEnv } from '../src/lib/secret-box.js';
 import { getTestConnections } from './test-env.js';
 
 /** Creates the test database if it does not exist yet (e.g. an older Docker volume). */
@@ -27,5 +28,11 @@ async function ensureDatabaseExists(databaseUrl: string): Promise<void> {
 export default async function setup(): Promise<void> {
   const { databaseUrl } = getTestConnections();
   await ensureDatabaseExists(databaseUrl);
-  await runMigrations(databaseUrl);
+  // The fake development key, the same one the app falls back to in tests.
+  const keyring = keyringFromEnv({
+    ALERT_SECRET_KEY: DEV_ALERT_SECRET_KEY,
+    ALERT_SECRET_KEY_VERSION: 1,
+    ALERT_SECRET_PREVIOUS_KEYS: undefined,
+  });
+  await runMigrations(databaseUrl, keyring);
 }

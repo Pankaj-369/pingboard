@@ -6,6 +6,9 @@ import nodemailer from 'nodemailer';
 import { pino } from 'pino';
 import { createOrgEventPublisher, createOrgEventSubscriber } from '../src/lib/org-events.js';
 import { createRedis } from '../src/lib/redis.js';
+import { env } from '../src/config/env.js';
+import { keyringFromEnv } from '../src/lib/secret-box.js';
+import { createSafeDispatcher } from '../src/lib/url-safety.js';
 import { createNotifier } from '../src/modules/alerts/notifier.js';
 import { createChecksQueue } from '../src/worker/queues.js';
 import { createMonitorScheduler } from '../src/worker/scheduler.js';
@@ -23,10 +26,19 @@ export const testScheduler = createMonitorScheduler(testChecksQueue);
 export const testOrgEvents = createOrgEventSubscriber(createRedis(connections.redisUrl));
 /** Publishes to the test Redis, like the real API. */
 export const testEvents = createOrgEventPublisher(testRedis, pino({ level: 'silent' }));
+/** The app's keyring in tests: the fake development key. */
+export const testKeyring = keyringFromEnv(env);
+/**
+ * No SSRF guard, so tests can reach their local HTTP server (127.0.0.1). The guard itself
+ * is tested in check-executor and notifier tests.
+ */
+export const testDispatcher = createSafeDispatcher({ allowPrivate: true });
 /** Real webhooks; emails go to nodemailer's JSON transport, which builds them but sends nothing. */
 export const testNotifier = createNotifier({
   mailer: nodemailer.createTransport({ jsonTransport: true }),
   from: 'Pingboard Test <test@pingboard.local>',
+  dispatcher: testDispatcher,
+  secrets: testKeyring,
 });
 
 // The schema module also exports enums and types; keep only the tables.

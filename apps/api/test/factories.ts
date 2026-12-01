@@ -10,7 +10,8 @@ import {
   organizations,
   users,
 } from '../src/db/schema.js';
-import { testDb } from './db.js';
+import { encryptSecret } from '../src/lib/secret-box.js';
+import { testDb, testKeyring } from './db.js';
 
 type NewUser = typeof users.$inferInsert;
 type NewOrganization = typeof organizations.$inferInsert;
@@ -66,16 +67,20 @@ export async function createIncident(values: Partial<NewIncident> & { monitorId:
   return incident!;
 }
 
-/** A webhook channel by default; pass `type: 'email', config: { to }` for email. */
+/**
+ * A webhook channel by default; pass `type: 'email', config: { to }` for email. A webhook
+ * secret is given in plaintext and stored encrypted, as the API does.
+ */
 export async function createAlertChannel(values: Partial<NewAlertChannel> & { orgId: string }) {
+  const { url, secret, to } = {
+    url: 'https://hooks.example.com/abc',
+    secret: 'whsec_factory',
+    ...values.config,
+  } as { url: string; secret: string; to?: string };
+  const config = to ? { to } : { url, secret: encryptSecret(secret, testKeyring) };
   const [channel] = await testDb
     .insert(alertChannels)
-    .values({
-      type: 'webhook',
-      name: 'Ops webhook',
-      config: { url: 'https://hooks.example.com/abc', secret: 'whsec_factory' },
-      ...values,
-    })
+    .values({ type: 'webhook', name: 'Ops webhook', ...values, config })
     .returning();
   return channel!;
 }

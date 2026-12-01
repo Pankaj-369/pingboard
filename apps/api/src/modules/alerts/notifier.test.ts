@@ -1,7 +1,10 @@
 import nodemailer from 'nodemailer';
 import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { testDispatcher, testKeyring } from '../../../test/db.js';
 import { startTestServer, unusedPortUrl, type TestServer } from '../../../test/http-server.js';
+import { encryptSecret } from '../../lib/secret-box.js';
+import { createSafeDispatcher } from '../../lib/url-safety.js';
 import { verifyWebhookSignature } from '../../lib/webhook-signature.js';
 import { buildTestNotification } from './notification.js';
 import { createMailer, createNotifier, DeliveryError, type Mailer } from './notifier.js';
@@ -18,8 +21,19 @@ const secret = 'whsec_notifier-test';
 const sentAt = new Date('2026-01-01T12:00:00.000Z');
 const notification = buildTestNotification('Ops');
 const noMail: Mailer = { sendMail: () => Promise.reject(new Error('not used')) };
-const notifier = createNotifier({ mailer: noMail, from: 'Pingboard <a@b.c>', now: () => sentAt });
-const webhook = (url: string) => ({ type: 'webhook' as const, config: { url, secret } });
+/** Webhooks to the local test server need the unguarded pool; secrets use the test key. */
+const shared = { dispatcher: testDispatcher, secrets: testKeyring };
+const notifier = createNotifier({
+  ...shared,
+  mailer: noMail,
+  from: 'Pingboard <a@b.c>',
+  now: () => sentAt,
+});
+// Stored channels hold the secret encrypted; the notifier decrypts it to sign.
+const webhook = (url: string) => ({
+  type: 'webhook' as const,
+  config: { url, secret: encryptSecret(secret, testKeyring) },
+});
 
 describe('webhook channel', () => {
   it('POSTs the JSON payload with a signature the receiver can verify', async () => {
@@ -75,12 +89,55 @@ describe('webhook channel', () => {
   });
 });
 
+describe('webhook security', () => {
+  it('refuses to send when the secret cannot be decrypted, without revealing it', async () => {
+    const before = server.requests.length;
+    const tampered = {
+      type: 'webhook' as const,
+      config: { url: `${server.url}/status/204`, secret: 'whsec_plaintext-not-encrypted' },
+    };
+
+    const sending = notifier.send(tampered, notification);
+
+    await expect(sending).rejects.toThrow(
+      'Could not decrypt the webhook signing secret (check ALERT_SECRET_KEY)',
+    );
+    await expect(sending).rejects.not.toThrow('plaintext-not-encrypted');
+    expect(server.requests).toHaveLength(before);
+  });
+
+  it('refuses to connect to a private address with the SSRF guard on', async () => {
+    const guarded = createSafeDispatcher({ allowPrivate: false });
+    const guardedNotifier = createNotifier({
+      ...shared,
+      dispatcher: guarded,
+      mailer: noMail,
+      from: 'x@y.z',
+    });
+    const before = server.requests.length;
+
+    try {
+      // The test server listens on 127.0.0.1: loopback, so the guard refuses it.
+      await expect(
+        guardedNotifier.send(webhook(`${server.url}/status/204`), notification),
+      ).rejects.toThrow('Refused: the host points to a private or internal network address');
+      expect(server.requests).toHaveLength(before);
+    } finally {
+      await guarded.close();
+    }
+  });
+});
+
 describe('email channel', () => {
   it('sends the notification as a plain-text email', async () => {
     // nodemailer's JSON transport builds the message without sending it anywhere.
     const transport = nodemailer.createTransport({ jsonTransport: true });
     const sendMail = vi.spyOn(transport, 'sendMail');
-    const mailNotifier = createNotifier({ mailer: transport, from: 'Pingboard <a@b.c>' });
+    const mailNotifier = createNotifier({
+      ...shared,
+      mailer: transport,
+      from: 'Pingboard <a@b.c>',
+    });
 
     await mailNotifier.send({ type: 'email', config: { to: 'ops@example.com' } }, notification);
 
@@ -96,7 +153,7 @@ describe('email channel', () => {
     const failing: Mailer = {
       sendMail: () => Promise.reject(new Error('Greeting never received')),
     };
-    const mailNotifier = createNotifier({ mailer: failing, from: 'x@y.z' });
+    const mailNotifier = createNotifier({ ...shared, mailer: failing, from: 'x@y.z' });
 
     await expect(
       mailNotifier.send({ type: 'email', config: { to: 'ops@example.com' } }, notification),

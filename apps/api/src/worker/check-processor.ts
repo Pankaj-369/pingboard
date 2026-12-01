@@ -1,6 +1,7 @@
 // What the worker does with one job from the checks queue. Takes plain job data rather
 // than a BullMQ Job, so tests call it directly without a queue.
 import { desc, eq } from 'drizzle-orm';
+import type { Dispatcher } from 'undici';
 import { z } from 'zod';
 import type { Database, Transaction } from '../db/client.js';
 import { checks, monitors } from '../db/schema.js';
@@ -23,6 +24,8 @@ export interface CheckProcessorDeps {
   db: Database;
   events: OrgEventPublisher;
   alerts: AlertEnqueuer;
+  /** SSRF-guarded connection pool for the HTTP request (createSafeDispatcher). */
+  dispatcher: Dispatcher;
 }
 
 export interface IncidentChange {
@@ -43,7 +46,7 @@ export type CheckOutcome =
   | { status: 'skipped'; monitorId: string; reason: SkipReason };
 
 export async function processCheck(
-  { db, events, alerts }: CheckProcessorDeps,
+  { db, events, alerts, dispatcher }: CheckProcessorDeps,
   data: CheckJobData,
 ): Promise<CheckOutcome> {
   const { monitorId } = checkJobDataSchema.parse(data);
@@ -68,7 +71,7 @@ export async function processCheck(
   if (monitor.isPaused) return skipped('paused');
 
   const checkedAt = new Date();
-  const result = await executeCheck(monitor);
+  const result = await executeCheck(monitor, dispatcher);
 
   const recorded = await db.transaction((tx) => recordCheck(tx, monitorId, checkedAt, result));
   if ('skipped' in recorded) return skipped(recorded.skipped);

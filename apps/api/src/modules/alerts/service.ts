@@ -1,4 +1,5 @@
 import { and, asc, desc, eq } from 'drizzle-orm';
+import { ORG_QUOTAS } from '../../config/constants.js';
 import type { Database } from '../../db/client.js';
 import {
   alertChannels,
@@ -8,6 +9,7 @@ import {
   type AlertChannelConfig,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+import { assertUnderQuota } from '../../lib/quota.js';
 import { assertSafeUrl, type UrlSafetyOptions } from '../../lib/url-safety.js';
 import { encryptSecret, type SecretKeyring } from '../../lib/secret-box.js';
 import { generateWebhookSecret } from '../../lib/webhook-signature.js';
@@ -86,10 +88,13 @@ export async function createChannel(
     config = { to: input.to };
   }
 
-  const [channel] = await db
-    .insert(alertChannels)
-    .values({ orgId, type: input.type, name: input.name, enabled: input.enabled, config })
-    .returning();
+  const [channel] = await db.transaction(async (tx) => {
+    await assertUnderQuota(tx, orgId, alertChannels, ORG_QUOTAS.alertChannels, 'alert channels');
+    return tx
+      .insert(alertChannels)
+      .values({ orgId, type: input.type, name: input.name, enabled: input.enabled, config })
+      .returning();
+  });
   return { channel: channel!, ...(secret && { secret }) };
 }
 

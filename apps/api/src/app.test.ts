@@ -63,3 +63,40 @@ describe('unknown routes and bad input', () => {
     expect((res.body as ErrorBody).error.code).toBe('INVALID_JSON');
   });
 });
+
+describe('security headers and CORS', () => {
+  it('sends a CSP that allows nothing, plus the other helmet headers', async () => {
+    const res = await request(app).get('/healthz');
+
+    expect(res.headers['content-security-policy']).toBe(
+      "default-src 'none';frame-ancestors 'none'",
+    );
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['strict-transport-security']).toBeDefined();
+    expect(res.headers['x-powered-by']).toBeUndefined();
+  });
+
+  it('never allows cross-origin reads (no wildcard, no reflected origin)', async () => {
+    const origin = 'https://evil.example';
+    const get = await request(app).get('/healthz').set('Origin', origin);
+    const preflight = await request(app)
+      .options('/api/auth/login')
+      .set('Origin', origin)
+      .set('Access-Control-Request-Method', 'POST');
+
+    for (const res of [get, preflight]) {
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+      expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+    }
+  });
+
+  it('refuses a JSON body over 100 kb', async () => {
+    const res = await request(app)
+      .post('/api/auth/login')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ email: 'a@b.c', password: 'x'.repeat(101 * 1024) }));
+
+    expect(res.status).toBe(413);
+    expect((res.body as ErrorBody).error.code).toBe('PAYLOAD_TOO_LARGE');
+  });
+});

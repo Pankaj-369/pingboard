@@ -75,3 +75,18 @@ export const PUBLIC_RATE_LIMIT = { limit: 60, windowMs: 60 * 1000 };
  * into a traffic generator.
  */
 export const ORG_QUOTAS = { monitors: 50, alertChannels: 10 } as const;
+
+/** Every /api request, per client IP. Generous: a busy dashboard stays far below it. */
+export const API_RATE_LIMIT = { limit: 300, windowMs: 60 * 1000 };
+
+/**
+ * "Send a test notification", per user. Each call makes our server send a real email or
+ * webhook right away, so it must not become a way to spam someone.
+ */
+export const CHANNEL_TEST_RATE_LIMIT = { limit: 5, windowMs: 60 * 1000 };
+
+/**
+ * Live-events tickets (per user) and stream connections (per IP). A dashboard needs one of
+ * each every 10 minutes, or a few more after network hiccups.
+ */
+export const EVENTS_RATE_LIMIT = { limit: 30, windowMs: 60 * 1000 };

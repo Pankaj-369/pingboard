@@ -2,7 +2,8 @@ import { Router, type Request } from 'express';
 import type { AppDeps } from '../../app.js';
 import { AppError } from '../../lib/errors.js';
 import type { UrlSafetyOptions } from '../../lib/url-safety.js';
-import { requireAuth } from '../../middleware/auth.js';
+import { getUserId, requireAuth } from '../../middleware/auth.js';
+import { createRateLimiter, type RateLimitOptions } from '../../middleware/rate-limit.js';
 import { createRequireRole, getMembership, ROLES } from '../../middleware/rbac.js';
 import {
   alertChannelParamsSchema,
@@ -23,8 +24,9 @@ function channelIdOf(req: Request): string {
 
 /** Mounted at /api/orgs/:orgId/alert-channels. Members read; admins and owners write. */
 export function alertChannelsRouter(
-  { db, notifier, secrets }: AppDeps,
+  { db, redis, notifier, secrets }: AppDeps,
   urlSafety: UrlSafetyOptions,
+  testRateLimit: RateLimitOptions,
 ): Router {
   const writeDeps: alertService.ChannelWriteDeps = { db, urlSafety, secrets };
   const router = Router({ mergeParams: true });
@@ -63,7 +65,10 @@ export function alertChannelsRouter(
     res.status(204).end();
   });
 
-  router.post('/:channelId/test', canWrite, async (req, res) => {
+  // Per user (not per IP): it's an authenticated action, and many users can share an IP.
+  const testLimiter = createRateLimiter(redis, 'channel-test', testRateLimit, getUserId);
+
+  router.post('/:channelId/test', canWrite, testLimiter, async (req, res) => {
     await alertService.sendTestNotification({ db, notifier }, orgIdOf(req), channelIdOf(req));
     res.json({ delivered: true });
   });

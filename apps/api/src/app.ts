@@ -1,14 +1,22 @@
 import cookieParser from 'cookie-parser';
 import express from 'express';
+import helmet from 'helmet';
 import type { Redis } from 'ioredis';
-import { AUTH_RATE_LIMIT, PUBLIC_RATE_LIMIT, SSE_MAX_AGE_MS } from './config/constants.js';
+import {
+  API_RATE_LIMIT,
+  AUTH_RATE_LIMIT,
+  CHANNEL_TEST_RATE_LIMIT,
+  EVENTS_RATE_LIMIT,
+  PUBLIC_RATE_LIMIT,
+  SSE_MAX_AGE_MS,
+} from './config/constants.js';
 import { env } from './config/env.js';
 import type { Database } from './db/client.js';
 import type { OrgEventPublisher, OrgEventSubscriber } from './lib/org-events.js';
 import type { SecretKeyring } from './lib/secret-box.js';
 import type { HostResolver } from './lib/url-safety.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
-import type { RateLimitOptions } from './middleware/rate-limit.js';
+import { createRateLimiter, type RateLimitOptions } from './middleware/rate-limit.js';
 import { requestLogger } from './middleware/request-logger.js';
 import { authRouter } from './modules/auth/routes.js';
 import { checksRouter } from './modules/checks/routes.js';
@@ -43,6 +51,14 @@ export interface AppOptions {
   authRateLimit?: RateLimitOptions;
   /** Per-IP limit for the public status page. */
   publicRateLimit?: RateLimitOptions;
+  /** Per-IP limit on everything under /api. */
+  apiRateLimit?: RateLimitOptions;
+  /** Per-user limit on "send a test notification". */
+  channelTestRateLimit?: RateLimitOptions;
+  /** Per-user limit on live-events tickets, per-IP on opening the stream. */
+  eventsRateLimit?: RateLimitOptions;
+  /** Proxy hops to trust for the client IP (TRUST_PROXY). */
+  trustProxy?: number;
   /** DNS lookup for the SSRF guard. Tests pass a fake one so they never use real DNS. */
   resolveHost?: HostResolver;
   /** How long a live-events stream may stay open. Tests use a short one. */
@@ -57,24 +73,50 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
   const app = express();
 
   app.disable('x-powered-by');
+  // Behind Caddy (TRUST_PROXY=1), req.ip is the client from X-Forwarded-For; with 0 the
+  // header is ignored, so a client can't pick its own IP to dodge per-IP rate limits.
+  app.set('trust proxy', options.trustProxy ?? env.TRUST_PROXY);
   app.use(requestLogger);
+  // The API only serves JSON, so its CSP allows nothing at all: no scripts, styles,
+  // frames or forms. The web app is served separately (by Caddy) with its own policy.
+  // No CORS middleware: the browser reaches the API on the web app's own origin through
+  // the proxy, so cross-origin requests get no Access-Control-Allow-Origin and are refused.
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] },
+      },
+    }),
+  );
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
 
   app.use(healthRouter(deps));
+  app.use('/api', createRateLimiter(deps.redis, 'api', options.apiRateLimit ?? API_RATE_LIMIT));
   app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
   app.use('/api/public/status', statusRouter(deps, options.publicRateLimit ?? PUBLIC_RATE_LIMIT));
   // Before the monitors router, which would otherwise see /monitors/:id/incidents (and
   // /stats, /checks) first.
   app.use('/api/orgs/:orgId', incidentsRouter(deps));
   app.use('/api/orgs/:orgId', checksRouter(deps));
-  app.use('/api/orgs/:orgId/events', eventsRouter(deps, options.sseMaxAgeMs ?? SSE_MAX_AGE_MS));
+  app.use(
+    '/api/orgs/:orgId/events',
+    eventsRouter(
+      deps,
+      options.sseMaxAgeMs ?? SSE_MAX_AGE_MS,
+      options.eventsRateLimit ?? EVENTS_RATE_LIMIT,
+    ),
+  );
   const urlSafety = {
     allowPrivate: env.ALLOW_PRIVATE_TARGETS,
     ...(options.resolveHost && { resolve: options.resolveHost }),
   };
   app.use('/api/orgs/:orgId/monitors', monitorsRouter(deps, urlSafety));
-  app.use('/api/orgs/:orgId/alert-channels', alertChannelsRouter(deps, urlSafety));
+  app.use(
+    '/api/orgs/:orgId/alert-channels',
+    alertChannelsRouter(deps, urlSafety, options.channelTestRateLimit ?? CHANNEL_TEST_RATE_LIMIT),
+  );
   app.use('/api/orgs/:orgId/alert-deliveries', alertDeliveriesRouter(deps));
   app.use('/api/orgs', orgsRouter(deps));
 

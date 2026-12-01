@@ -7,11 +7,9 @@ export const notFoundHandler: RequestHandler = (req, _res, next) => {
   next(new AppError(404, 'NOT_FOUND', `Route ${req.method} ${req.path} not found`));
 };
 
-/** express.json() raises an error with this `type` when the body is not valid JSON. */
-function isBodyParseError(error: unknown): boolean {
-  return (
-    error instanceof Error && (error as Error & { type?: string }).type === 'entity.parse.failed'
-  );
+/** express.json() marks its errors with a `type`, e.g. 'entity.parse.failed'. */
+function bodyErrorType(error: unknown): string | undefined {
+  return error instanceof Error ? (error as Error & { type?: string }).type : undefined;
 }
 
 /**
@@ -31,8 +29,15 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
     return;
   }
 
-  if (isBodyParseError(error)) {
+  if (bodyErrorType(error) === 'entity.parse.failed') {
     res.status(400).json({ error: { code: 'INVALID_JSON', message: 'Malformed JSON body' } });
+    return;
+  }
+
+  if (bodyErrorType(error) === 'entity.too.large') {
+    res
+      .status(413)
+      .json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } });
     return;
   }
 

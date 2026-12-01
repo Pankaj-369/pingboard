@@ -9,6 +9,7 @@ import {
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { assertSafeUrl, type UrlSafetyOptions } from '../../lib/url-safety.js';
+import { encryptSecret, type SecretKeyring } from '../../lib/secret-box.js';
 import { generateWebhookSecret } from '../../lib/webhook-signature.js';
 import { buildTestNotification } from './notification.js';
 import type { Notifier } from './notifier.js';
@@ -64,11 +65,13 @@ export async function getChannel(
 export interface ChannelWriteDeps {
   db: Database;
   urlSafety: UrlSafetyOptions;
+  /** Webhook secrets are stored encrypted with this keyring's current key. */
+  secrets: SecretKeyring;
 }
 
 /** Creates a channel. For a webhook, also returns its new signing secret (only time it's shown). */
 export async function createChannel(
-  { db, urlSafety }: ChannelWriteDeps,
+  { db, urlSafety, secrets }: ChannelWriteDeps,
   orgId: string,
   input: CreateAlertChannelInput,
 ): Promise<{ channel: AlertChannel; secret?: string }> {
@@ -78,7 +81,7 @@ export async function createChannel(
     // The worker will POST to this URL, so it gets the same SSRF guard as monitor URLs.
     await assertSafeUrl(input.url, urlSafety);
     secret = generateWebhookSecret();
-    config = { url: input.url, secret };
+    config = { url: input.url, secret: encryptSecret(secret, secrets) };
   } else {
     config = { to: input.to };
   }

@@ -6,7 +6,15 @@ import { buildApp, type AppOptions } from '../src/app.js';
 import { REFRESH_COOKIE_NAME } from '../src/config/constants.js';
 import type { HostResolver } from '../src/lib/url-safety.js';
 import { signAccessToken } from '../src/modules/auth/access-token.js';
-import { testDb, testEvents, testNotifier, testOrgEvents, testRedis, testScheduler } from './db.js';
+import {
+  testDb,
+  testEvents,
+  testKeyring,
+  testNotifier,
+  testOrgEvents,
+  testRedis,
+  testScheduler,
+} from './db.js';
 
 /** A generous auth rate limit, so tests that register many users don't hit it. */
 const TEST_AUTH_RATE_LIMIT = { limit: 10_000, windowMs: 60_000 };
@@ -34,6 +42,7 @@ export function buildTestApp(options: AppOptions = {}): Express {
       notifier: testNotifier,
       orgEvents: testOrgEvents,
       events: testEvents,
+      secrets: testKeyring,
     },
     {
       authRateLimit: TEST_AUTH_RATE_LIMIT,

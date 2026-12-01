@@ -3,6 +3,8 @@
 //   /slow/<ms>       responds 200 after <ms> milliseconds
 //   /redirect        301 to /status/200
 //   /redirect-loop   301 to itself (forever)
+//   /redirect-to/<url-encoded location>   302 to that location (any host)
+//   /chain/<n>       302 to /chain/<n-1>, and /chain/0 responds 200: n redirects in a row
 import {
   createServer,
   type IncomingHttpHeaders,
@@ -43,12 +45,20 @@ export async function startTestServer(): Promise<TestServer> {
 
     const status = /^\/status\/(\d{3})$/.exec(path);
     const slow = /^\/slow\/(\d+)$/.exec(path);
+    const redirectTo = /^\/redirect-to\/(.+)$/.exec(path);
+    const chain = /^\/chain\/(\d+)$/.exec(path);
 
     if (status) {
       res.writeHead(Number(status[1])).end();
     } else if (slow) {
       const timer = setTimeout(() => res.writeHead(200).end('finally'), Number(slow[1]));
       res.on('close', () => clearTimeout(timer));
+    } else if (redirectTo) {
+      res.writeHead(302, { location: decodeURIComponent(redirectTo[1]!) }).end();
+    } else if (chain) {
+      const left = Number(chain[1]);
+      if (left === 0) res.writeHead(200).end();
+      else res.writeHead(302, { location: `/chain/${left - 1}` }).end();
     } else if (path === '/redirect') {
       res.writeHead(301, { location: '/status/200' }).end();
     } else if (path === '/redirect-loop') {

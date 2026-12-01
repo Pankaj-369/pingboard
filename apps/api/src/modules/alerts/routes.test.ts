@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { authHeader, buildTestApp } from '../../../test/app.js';
-import { testDb } from '../../../test/db.js';
+import { testDb, testKeyring } from '../../../test/db.js';
 import {
   createAlertChannel,
   createMembership,
@@ -14,6 +14,7 @@ import {
 import { startTestServer, type TestServer } from '../../../test/http-server.js';
 import type { ErrorBody } from '../../../test/types.js';
 import { alertChannels } from '../../db/schema.js';
+import { decryptSecret } from '../../lib/secret-box.js';
 import type { MembershipRole } from '../../middleware/rbac.js';
 import { verifyWebhookSignature } from '../../lib/webhook-signature.js';
 import type { PublicAlertChannel } from './service.js';
@@ -68,11 +69,14 @@ describe('POST /alert-channels', () => {
     });
     expect(JSON.stringify(channelOf(res.body))).not.toContain(secret);
 
-    // The full URL and the secret are stored, for signing.
-    expect((await stored(channelOf(res.body).id)).config).toEqual({
+    // The full URL is stored; the secret only encrypted, never in plaintext.
+    const { config } = await stored(channelOf(res.body).id);
+    expect(config).toEqual({
       url: 'https://hooks.slack.com/services/T0/B0/xyz',
-      secret,
+      secret: expect.stringMatching(/^enc:v1:/) as unknown,
     });
+    expect(JSON.stringify(config)).not.toContain(secret);
+    expect('secret' in config && decryptSecret(config.secret, testKeyring)).toBe(secret);
   });
 
   it('creates an email channel (no secret)', async () => {
@@ -165,10 +169,9 @@ describe('PATCH /alert-channels/:id', () => {
       .send({ url: 'https://new-hooks.example.com/x' })
       .expect(200);
 
-    expect((await stored(channel.id)).config).toEqual({
-      url: 'https://new-hooks.example.com/x',
-      secret: 'whsec_factory',
-    });
+    const { config } = await stored(channel.id);
+    expect(config).toMatchObject({ url: 'https://new-hooks.example.com/x' });
+    expect('secret' in config && decryptSecret(config.secret, testKeyring)).toBe('whsec_factory');
   });
 
   it('changes an email address', async () => {

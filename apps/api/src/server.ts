@@ -6,6 +6,8 @@ import { logger } from './lib/logger.js';
 import { createMailer, createNotifier } from './modules/alerts/notifier.js';
 import { createOrgEventPublisher, createOrgEventSubscriber } from './lib/org-events.js';
 import { createRedis } from './lib/redis.js';
+import { keyringFromEnv } from './lib/secret-box.js';
+import { createSafeDispatcher } from './lib/url-safety.js';
 import { registerShutdown } from './lib/shutdown.js';
 import { createChecksQueue } from './worker/queues.js';
 import { createMonitorScheduler } from './worker/scheduler.js';
@@ -17,14 +19,20 @@ const checksQueue = createChecksQueue(redis);
 const scheduler = createMonitorScheduler(checksQueue);
 
 // For "send a test notification"; incident alerts are sent by the worker.
-const notifier = createNotifier({ mailer: createMailer(env, logger), from: env.SMTP_FROM });
+const secrets = keyringFromEnv(env);
+const notifier = createNotifier({
+  mailer: createMailer(env, logger),
+  from: env.SMTP_FROM,
+  dispatcher: createSafeDispatcher({ allowPrivate: env.ALLOW_PRIVATE_TARGETS }),
+  secrets,
+});
 
 // Subscribe mode blocks other commands on a connection, so live events get their own.
 const orgEvents = createOrgEventSubscriber(createRedis(env.REDIS_URL));
 
 const events = createOrgEventPublisher(redis, logger);
 
-const server = buildApp({ db, redis, scheduler, notifier, orgEvents, events }).listen(
+const server = buildApp({ db, redis, scheduler, notifier, orgEvents, events, secrets }).listen(
   env.PORT,
   () => {
     logger.info({ port: env.PORT, env: env.NODE_ENV }, 'API listening');

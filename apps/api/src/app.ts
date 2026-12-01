@@ -5,6 +5,7 @@ import { AUTH_RATE_LIMIT, PUBLIC_RATE_LIMIT, SSE_MAX_AGE_MS } from './config/con
 import { env } from './config/env.js';
 import type { Database } from './db/client.js';
 import type { OrgEventPublisher, OrgEventSubscriber } from './lib/org-events.js';
+import type { SecretKeyring } from './lib/secret-box.js';
 import type { HostResolver } from './lib/url-safety.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import type { RateLimitOptions } from './middleware/rate-limit.js';
@@ -33,6 +34,8 @@ export interface AppDeps {
   orgEvents: OrgEventSubscriber;
   /** Announces monitor changes on the same channel. */
   events: OrgEventPublisher;
+  /** Encrypts new webhook signing secrets before they are stored. */
+  secrets: SecretKeyring;
 }
 
 /** Settings tests may override, e.g. a tiny rate limit to test the 429 path. */

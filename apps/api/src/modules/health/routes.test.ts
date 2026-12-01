@@ -8,6 +8,7 @@ import {
   testNotifier,
   testOrgEvents,
   testEvents,
+  testKeyring,
 } from '../../../test/db.js';
 import { buildApp } from '../../app.js';
 
@@ -20,6 +21,7 @@ describe('GET /readyz', () => {
       notifier: testNotifier,
       orgEvents: testOrgEvents,
       events: testEvents,
+      secrets: testKeyring,
     });
 
     const res = await request(app).get('/readyz');
@@ -47,6 +49,7 @@ describe('GET /readyz', () => {
         notifier: testNotifier,
         orgEvents: testOrgEvents,
         events: testEvents,
+        secrets: testKeyring,
       });
 
       const res = await request(app).get('/readyz');

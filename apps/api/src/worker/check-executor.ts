@@ -1,5 +1,6 @@
 // Makes one HTTP request to a monitor's URL and reports what happened. No database,
 // no queue: easy to test against a local HTTP server.
+import { fetch, type Dispatcher } from 'undici';
 
 export interface CheckTarget {
   url: string;
@@ -20,6 +21,9 @@ export interface CheckResult {
 }
 
 const USER_AGENT = 'Pingboard/0.1 (uptime monitor)';
+/** Redirects followed before a check fails. Each hop is a new connection, guarded again. */
+export const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_ERROR_LENGTH = 500;
 
 /** Whether a status code counts as "up" for this monitor. */
@@ -37,6 +41,7 @@ const NETWORK_ERRORS: Record<string, string> = {
   ETIMEDOUT: 'Connection timed out',
   UND_ERR_CONNECT_TIMEOUT: 'Connection timed out',
   EHOSTUNREACH: 'Host unreachable',
+  ERR_BLOCKED_ADDRESS: 'Refused: the host points to a private or internal network address',
   ENETUNREACH: 'Network unreachable',
 };
 
@@ -70,8 +75,6 @@ export function describeCheckError(error: unknown, timeoutMs: number): string {
   } else if (causeMessage === 'bad port') {
     // fetch refuses a list of ports used by other protocols (e.g. 25 for SMTP).
     message = 'Port not allowed for HTTP requests';
-  } else if (causeMessage && /redirect/i.test(causeMessage)) {
-    message = 'Too many redirects';
   } else {
     message = `Request failed: ${causeMessage ?? (error instanceof Error ? error.message : String(error))}`;
   }
@@ -79,40 +82,65 @@ export function describeCheckError(error: unknown, timeoutMs: number): string {
 }
 
 /**
- * Requests the URL once, following redirects, and gives up after `timeoutMs`.
- * Never throws: every failure becomes a result with ok=false, because a site being
- * down is a normal outcome for an uptime checker, not a bug in the worker.
+ * Requests the URL, following up to MAX_REDIRECTS redirects, and gives up after
+ * `timeoutMs` in total. Never throws: every failure becomes a result with ok=false,
+ * because a site being down is a normal outcome for an uptime checker, not a bug.
+ *
+ * `dispatcher` is the SSRF-guarded connection pool (createSafeDispatcher): a hop to a
+ * private address is refused before any connection is made, so it fails the check.
+ * Redirects are followed here, not by fetch, so each hop's URL is checked to be http(s).
  */
-export async function executeCheck(target: CheckTarget): Promise<CheckResult> {
+export async function executeCheck(
+  target: CheckTarget,
+  dispatcher: Dispatcher,
+): Promise<CheckResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), target.timeoutMs);
   const startedAt = performance.now();
+  const failed = (error: string): CheckResult => ({
+    ok: false,
+    statusCode: null,
+    responseTimeMs: null,
+    error,
+  });
 
   try {
-    const response = await fetch(target.url, {
-      method: target.method,
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: { 'user-agent': USER_AGENT },
-    });
-    const responseTimeMs = Math.round(performance.now() - startedAt);
-    // We only need the status: drop the body instead of downloading a whole page.
-    await response.body?.cancel();
+    let url = target.url;
+    for (let hop = 0; ; hop++) {
+      const response = await fetch(url, {
+        method: target.method,
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: { 'user-agent': USER_AGENT },
+        dispatcher,
+      });
+      // We only need the status: drop the body instead of downloading a whole page.
+      await response.body?.cancel();
 
-    const ok = isExpectedStatus(response.status, target.expectedStatus);
-    return {
-      ok,
-      statusCode: response.status,
-      responseTimeMs,
-      error: ok ? null : unexpectedStatusMessage(response.status, target.expectedStatus),
-    };
+      const location = response.headers.get('location');
+      if (REDIRECT_STATUSES.has(response.status) && location) {
+        if (hop === MAX_REDIRECTS) return failed(`Too many redirects (more than ${MAX_REDIRECTS})`);
+        const next = new URL(location, url);
+        if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+          return failed(`Redirect to an unsupported protocol (${next.protocol})`);
+        }
+        url = next.href;
+        continue;
+      }
+
+      const responseTimeMs = Math.round(performance.now() - startedAt);
+      const ok = isExpectedStatus(response.status, target.expectedStatus);
+      return {
+        ok,
+        statusCode: response.status,
+        responseTimeMs,
+        error: ok ? null : unexpectedStatusMessage(response.status, target.expectedStatus),
+      };
+    }
   } catch (error) {
-    return {
-      ok: false,
-      statusCode: null,
-      responseTimeMs: null,
-      error: describeCheckError(error, target.timeoutMs),
-    };
+    // new URL() throws a TypeError for a garbage Location header; describeCheckError
+    // turns that into "Request failed: Invalid URL".
+    return failed(describeCheckError(error, target.timeoutMs));
   } finally {
     clearTimeout(timer);
   }

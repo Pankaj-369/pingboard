@@ -338,6 +338,54 @@ dc exec api node -e "fetch('http://127.0.0.1:3000/readyz').then(r => r.text()).t
 `dc ps` shows each container's health too; Docker restarts crashed containers by itself
 (`restart: unless-stopped`), including after a VM reboot.
 
+### 9.1 Demo data and a read-only demo account (optional)
+
+For a public demo, for example a link in your CV, you can create a demo organisation that
+visitors look at without being able to change anything:
+
+- **Demo: Acme Cloud**, with a public status page at `https://<your-site>/status/acme-demo`
+- four monitors with 30 days of made-up history: two resolved incidents, a slow period and
+  one paused monitor. The history is written straight to the database; no requests are sent
+  to build it
+- one account with the **member** role. Members can read everything in the organisation
+  but get `403` on every change (creating, editing, pausing or deleting monitors and alert
+  channels, sending test alerts, renaming the organisation)
+
+The seed deletes and recreates an organisation, so it refuses to run in production unless
+you set `ALLOW_DEMO_SEED=true` for that one command:
+
+```bash
+dc run --rm --no-deps -e ALLOW_DEMO_SEED=true api node dist/db/seed-demo.js
+# Demo data ready: 4 monitors, 33124 checks, 2 incidents.
+# Status page: /status/acme-demo
+# Read-only login: demo@example.com
+# Password (shown once, save it now): ...
+```
+
+The password is made up and printed **once**: save it. To choose the email or password,
+add `-e DEMO_MEMBER_EMAIL=demo@yourdomain.com` and/or `-e DEMO_MEMBER_PASSWORD=...` (at
+least 12 characters). A password passed this way ends up in your shell history, so the
+printed one is usually the better choice. `ALLOW_DEMO_SEED` is deliberately **not** in
+`.env.production`: it is allowed for this one command only, never left switched on.
+
+Run the same command again to reset the demo, for example to get a fresh 30 days of
+history or a new password. It only deletes and recreates the demo organisation, and it
+ends every session of the demo account. It refuses to run if the demo email belongs to a
+real account (a member of another organisation), or if a real organisation (one with an
+owner or admin) uses the `acme-demo` slug.
+
+Good to know:
+
+- The three active demo monitors keep checking the IANA example domains (`example.com`,
+  `example.org`, `example.net`) every 5 minutes. That is light traffic to sites made for
+  this purpose; the paused monitor sends nothing.
+- The demo's alert channel is a disabled email channel, so the demo never sends real email.
+- With `REGISTRATION_INVITE_CODE` set, visitors use the demo account and can't sign up.
+  This is the safer setup for a public demo: a read-only account can't create monitors,
+  while every open sign-up gets a new organisation with its own monitor quota.
+- Everyone shares the demo login, so it is rate limited like any other login: 10 attempts
+  per IP per 15 minutes.
+
 ## 10. Updating to a new version
 
 ```bash
@@ -549,6 +597,9 @@ From `docs/PLAN.md` (PR 12), for the first deploy and whenever settings change:
       networks, never through Caddy or from the host.
 - [ ] `REGISTRATION_INVITE_CODE`: set (`openssl rand -hex 16`) unless open sign-up is
       intended. Without it the API logs a warning at startup.
+- [ ] Demo data (optional): seeded with `ALLOW_DEMO_SEED=true` on the command only
+      ([9.1](#91-demo-data-and-a-read-only-demo-account-optional)); never set in
+      `.env.production`.
 - [ ] `npm run db:migrate` runs **before** the new api and worker start: here the
       `migrate` service does this automatically on every `dc up`
       ([why](#why-the-migration-runs-before-the-new-version-starts)).

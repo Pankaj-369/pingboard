@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 /** A random, URL-safe token with `bytes` bytes of entropy (default 256 bits). */
 export function generateToken(bytes = 32): string {
@@ -12,4 +12,11 @@ export function generateToken(bytes = 32): string {
  */
 export function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+/** `a === b` in constant time, so response timing reveals nothing about the secret. */
+export function tokensMatch(a: string, b: string): boolean {
+  // Hashing first gives both sides the same length, which timingSafeEqual requires.
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(a), digest(b));
 }

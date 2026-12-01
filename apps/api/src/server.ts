@@ -49,6 +49,12 @@ const server = buildApp({
   metrics,
 }).listen(env.PORT, () => {
   logger.info({ port: env.PORT, env: env.NODE_ENV }, 'API listening');
+  if (env.NODE_ENV === 'production' && !env.REGISTRATION_INVITE_CODE) {
+    logger.warn(
+      'REGISTRATION_INVITE_CODE is not set: ANYONE who finds this site can create an account ' +
+        'and organisation. Set it (see docs/DEPLOY.md) unless open sign-up is intended.',
+    );
+  }
 });
 
 // Docker sends SIGTERM on stop: stop accepting requests, let in-flight ones finish,

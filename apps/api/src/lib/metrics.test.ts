@@ -11,18 +11,10 @@ import {
   createMonitor,
   createOrganization,
 } from '../../test/factories.js';
-import { createMetricsApp, createWorkerMetrics, tokensMatch } from './metrics.js';
+import { createMetricsApp, createWorkerMetrics } from './metrics.js';
 
 const token = 'test-metrics-token-0123456789';
 const bearer = { Authorization: `Bearer ${token}` };
-
-describe('tokensMatch', () => {
-  it('compares tokens of any length', () => {
-    expect(tokensMatch(token, token)).toBe(true);
-    expect(tokensMatch(token, `${token}x`)).toBe(false);
-    expect(tokensMatch('', token)).toBe(false);
-  });
-});
 
 describe('API GET /metrics', () => {
   const app = buildTestApp({ metricsToken: token });

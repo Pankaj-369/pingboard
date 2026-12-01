@@ -2,6 +2,7 @@ import { Router, type CookieOptions, type Request, type Response } from 'express
 import type { AppDeps } from '../../app.js';
 import { REFRESH_COOKIE_NAME } from '../../config/constants.js';
 import { env } from '../../config/env.js';
+import { tokensMatch } from '../../lib/crypto.js';
 import { AppError } from '../../lib/errors.js';
 import { getUserId, requireAuth } from '../../middleware/auth.js';
 import { createRateLimiter, type RateLimitOptions } from '../../middleware/rate-limit.js';
@@ -41,14 +42,38 @@ function sendSession(res: Response, status: number, session: authService.Session
 const invalidRefresh = () =>
   new AppError(401, 'INVALID_REFRESH_TOKEN', 'Session expired, please log in again');
 
-export function authRouter({ db, redis }: AppDeps, rateLimit: RateLimitOptions): Router {
+/** One answer for a missing and a wrong code, so a guesser learns nothing from it. */
+const invalidInvite = () =>
+  new AppError(403, 'INVALID_INVITE_CODE', 'A valid invite code is required to register');
+
+/** How long browsers may cache GET /registration. It only changes on a redeploy. */
+const REGISTRATION_INFO_MAX_AGE_SECONDS = 300;
+
+export function authRouter(
+  { db, redis }: AppDeps,
+  rateLimit: RateLimitOptions,
+  inviteCode: string | undefined,
+): Router {
   const router = Router();
-  // Strict limit where passwords are guessed. Refresh tokens are 256 random bits,
-  // so guessing them is hopeless and /refresh doesn't need this limit.
+  // Strict limit where passwords (or invite codes) are guessed. Refresh tokens are 256
+  // random bits, so guessing them is hopeless and /refresh doesn't need this limit.
   const credentialsLimiter = createRateLimiter(redis, 'auth', rateLimit);
+  // Same strict numbers, but its own counter: opening the register page must not use
+  // up the login attempts of everyone behind the same IP.
+  const registrationInfoLimiter = createRateLimiter(redis, 'auth-registration', rateLimit);
+
+  // Public: tells the register page whether to show the invite code field.
+  router.get('/registration', registrationInfoLimiter, (_req, res) => {
+    res
+      .set('Cache-Control', `public, max-age=${REGISTRATION_INFO_MAX_AGE_SECONDS}`)
+      .json({ inviteRequired: inviteCode !== undefined });
+  });
 
   router.post('/register', credentialsLimiter, async (req, res) => {
     const input = registerSchema.parse(req.body);
+    if (inviteCode !== undefined && !tokensMatch(input.inviteCode ?? '', inviteCode)) {
+      throw invalidInvite();
+    }
     sendSession(res, 201, await authService.register(db, input));
   });
 

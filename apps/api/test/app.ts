@@ -57,6 +57,8 @@ export function buildTestApp(options: AppOptions = {}): Express {
       channelTestRateLimit: GENEROUS,
       eventsRateLimit: GENEROUS,
       resolveHost: fakeResolveHost,
+      // Open registration unless a test asks otherwise, whatever the local .env says.
+      registrationInviteCode: undefined,
       ...options,
     },
   );

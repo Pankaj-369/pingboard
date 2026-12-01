@@ -124,6 +124,74 @@ describe('POST /api/auth/register', () => {
   });
 });
 
+describe('registration invite code', () => {
+  const inviteCode = 'invite-0123456789abcdef';
+  const inviteApp = buildTestApp({ registrationInviteCode: inviteCode });
+  let counter = 0;
+  const register = (app_: typeof app, extra: Record<string, unknown> = {}) =>
+    request(app_)
+      .post('/api/auth/register')
+      .send({
+        email: `invite-${++counter}@example.com`,
+        password: 'correct horse battery',
+        name: 'Invitee',
+        organizationName: 'Invited Org',
+        ...extra,
+      });
+
+  it('GET /registration says whether a code is required, and may be cached', async () => {
+    const open = await request(app).get('/api/auth/registration');
+    expect(open.status).toBe(200);
+    expect(open.body).toEqual({ inviteRequired: false });
+    expect(open.headers['cache-control']).toBe('public, max-age=300');
+
+    const closed = await request(inviteApp).get('/api/auth/registration');
+    expect(closed.body).toEqual({ inviteRequired: true });
+  });
+
+  it('is not needed when no code is configured', async () => {
+    expect((await register(app)).status).toBe(201);
+  });
+
+  it('registers with the correct code', async () => {
+    expect((await register(inviteApp, { inviteCode })).status).toBe(201);
+  });
+
+  it('gives a missing and a wrong code the same error, and creates no user', async () => {
+    const missing = await register(inviteApp);
+    const wrong = await register(inviteApp, { inviteCode: `${inviteCode}x` });
+
+    for (const res of [missing, wrong]) {
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({
+        error: {
+          code: 'INVALID_INVITE_CODE',
+          message: 'A valid invite code is required to register',
+        },
+      });
+      expect(getRefreshSetCookie(res)).toBeUndefined();
+    }
+    const rejected = await testDb
+      .select()
+      .from(users)
+      .where(eq(users.email, `invite-${counter}@example.com`));
+    expect(rejected).toHaveLength(0);
+  });
+
+  it('counts toward the strict auth rate limit', async () => {
+    await testRedis.flushdb();
+    const limited = buildTestApp({
+      registrationInviteCode: inviteCode,
+      authRateLimit: { limit: 1, windowMs: 60_000 },
+    });
+
+    expect((await register(limited, { inviteCode: 'guess-number-one' })).status).toBe(403);
+    expect((await register(limited, { inviteCode: 'guess-number-two' })).status).toBe(429);
+    // GET /registration has its own counter, so the page still loads.
+    expect((await request(limited).get('/api/auth/registration')).status).toBe(200);
+  });
+});
+
 describe('POST /api/auth/login', () => {
   it('logs in with the right password (email case does not matter)', async () => {
     const { user, password } = await registerUser(app, { email: 'login@example.com' });

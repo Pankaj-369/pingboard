@@ -10,20 +10,13 @@
 // Copying the worker's counters into the API (via Redis or the database) would cost a
 // write per check and still break with several workers; Prometheus is built to scrape
 // each process and add the series up itself.
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { count, isNull } from 'drizzle-orm';
 import express, { type RequestHandler } from 'express';
 import { Counter, Gauge, Histogram, Registry } from 'prom-client';
 import type { Database } from '../db/client.js';
 import { alertDeliveries, incidents } from '../db/schema.js';
+import { tokensMatch } from './crypto.js';
 import { AppError } from './errors.js';
-
-/** `a === b` in constant time, so response timing reveals nothing about the token. */
-export function tokensMatch(a: string, b: string): boolean {
-  // Hashing first gives both sides the same length, which timingSafeEqual requires.
-  const digest = (value: string) => createHash('sha256').update(value).digest();
-  return timingSafeEqual(digest(a), digest(b));
-}
 
 /**
  * Serves a registry, only to callers with `Authorization: Bearer <token>`. Without a

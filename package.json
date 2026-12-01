@@ -22,6 +22,7 @@
     "format:check": "prettier --check .",
     "db:generate": "npm run db:generate -w apps/api",
     "db:migrate": "npm run db:migrate -w apps/api",
+    "db:seed:demo": "npm run db:seed:demo -w apps/api",
     "db:studio": "npm run db:studio -w apps/api"
   },
   "devDependencies": {

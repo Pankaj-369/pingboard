@@ -1,0 +1,29 @@
+# Allow-list: send only what the images need to the Docker build. Everything else
+# (secrets, dependencies, build output, git history, docs) never enters a build context.
+*
+
+!package.json
+!package-lock.json
+!tsconfig.base.json
+
+!apps/api/package.json
+!apps/api/tsconfig.json
+!apps/api/tsconfig.build.json
+!apps/api/src/
+
+!apps/web/package.json
+!apps/web/tsconfig.json
+!apps/web/index.html
+!apps/web/vite.config.ts
+!apps/web/public/
+!apps/web/src/
+
+!docker/web/Caddyfile
+
+# Never, even if a rule above would match.
+**/node_modules
+**/dist
+**/coverage
+**/*.test.ts
+**/*.test.tsx
+**/.env*

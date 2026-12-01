@@ -1,0 +1,25 @@
+# Inside the web image: serves the static Vite build on :8080, plain HTTP, on the internal
+# Docker network only. HTTPS, security headers and routing are the front Caddy's job
+# (docker/caddy/Caddyfile).
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+
+	# Vite puts a content hash in every asset name, so a file never changes: cache it a year.
+	# index.html must always be re-checked, or users keep an old version after a deploy.
+	@assets path /assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+	@notAssets not path /assets/*
+	header @notAssets Cache-Control "no-cache"
+
+	# SPA fallback: /monitors/123, /status/acme, ... aren't files. Serve index.html and let
+	# React Router pick the page. Real files (assets, favicon) are served as they are.
+	try_files {path} /index.html
+	file_server
+}

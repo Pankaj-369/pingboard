@@ -3,7 +3,8 @@
 // which can hand out credentials), http://localhost:6379 or anything else on our private
 // network, and read the results from the dashboard.
 import { lookup } from 'node:dns/promises';
-import { BlockList, isIP } from 'node:net';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
+import { Agent, buildConnector, type Dispatcher } from 'undici';
 import { AppError } from './errors.js';
 
 /** Turns a hostname into the IP addresses it points to. Injectable so tests skip real DNS. */
@@ -45,12 +46,55 @@ for (const [network, prefix] of IPV6_BLOCKED) blockedRanges.addSubnet(network, p
 /**
  * True if `ip` is private, loopback, link-local or otherwise not a public internet
  * address. Also true for anything that isn't a valid IP, so bad input fails closed.
- * BlockList also matches IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) against IPv4 ranges.
+ * IPv6 addresses that carry an IPv4 address inside them are judged by that IPv4 address.
  */
 export function isPrivateAddress(ip: string): boolean {
   const version = isIP(ip);
   if (version === 0) return true;
-  return blockedRanges.check(ip, version === 4 ? 'ipv4' : 'ipv6');
+  if (version === 4) return blockedRanges.check(ip, 'ipv4');
+  if (blockedRanges.check(ip, 'ipv6')) return true;
+  const inner = embeddedIPv4(ip);
+  return inner !== null && blockedRanges.check(inner, 'ipv4');
+}
+
+/** The eight 16-bit groups of a valid IPv6 address, e.g. "::1" -> [0,0,0,0,0,0,0,1]. */
+function ipv6Groups(ip: string): number[] {
+  let text = ip.replace(/%.*$/, ''); // drop a zone id, "fe80::1%eth0"
+  // A trailing dotted IPv4 part ("::ffff:1.2.3.4") becomes two hex groups.
+  const dotted = /^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text);
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(2).map(Number) as [number, number, number, number];
+    text = `${dotted[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head = '', tail] = text.split('::');
+  const headGroups = head ? head.split(':') : [];
+  const tailGroups = tail ? tail.split(':') : [];
+  // "::" stands for as many zero groups as needed to make eight.
+  const zeros =
+    tail === undefined ? [] : Array<string>(8 - headGroups.length - tailGroups.length).fill('0');
+  return [...headGroups, ...zeros, ...tailGroups].map((group) => parseInt(group, 16));
+}
+
+const toIPv4 = (high: number, low: number) =>
+  [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
+
+/**
+ * The IPv4 address hidden inside an IPv6 address, if it uses one of the forms that
+ * route to (or are translated to) that IPv4 address. Without this, "::ffff:a9fe:a9fe",
+ * "2002:a9fe:a9fe::" or "64:ff9b::a9fe:a9fe" would all reach 169.254.169.254.
+ */
+export function embeddedIPv4(ip: string): string | null {
+  const g = ipv6Groups(ip);
+  const zeroUntil = (end: number) => g.slice(0, end).every((group) => group === 0);
+  // IPv4-mapped ::ffff:a.b.c.d (::ffff:0:0/96) and IPv4-compatible ::a.b.c.d (::/96).
+  if (zeroUntil(5) && (g[5] === 0xffff || g[5] === 0)) return toIPv4(g[6]!, g[7]!);
+  // 6to4, 2002:AABB:CCDD::/48: the IPv4 address is in groups 2 and 3.
+  if (g[0] === 0x2002) return toIPv4(g[1]!, g[2]!);
+  // NAT64 well-known prefix 64:ff9b::/96: the IPv4 address is in the last 32 bits.
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((group) => group === 0)) {
+    return toIPv4(g[6]!, g[7]!);
+  }
+  return null;
 }
 
 export type UrlSafetyResult = { safe: true } | { safe: false; reason: string };
@@ -106,4 +150,77 @@ export async function checkUrlSafety(
 export async function assertSafeUrl(url: string, options: UrlSafetyOptions): Promise<void> {
   const result = await checkUrlSafety(url, options);
   if (!result.safe) throw new AppError(400, 'UNSAFE_URL', result.reason);
+}
+
+/**
+ * Thrown (as the `cause` of fetch's "fetch failed") when a connection to a blocked
+ * address is refused. The code lets the check executor show a clear message.
+ */
+export class BlockedAddressError extends Error {
+  override name = 'BlockedAddressError';
+  readonly code = 'ERR_BLOCKED_ADDRESS';
+  constructor(hostname: string) {
+    super(`Refused to connect: "${hostname}" points to a private or internal network address`);
+  }
+}
+
+/**
+ * A DNS lookup for net.connect that refuses private addresses. The addresses it checks
+ * are the very ones the socket then connects to, so a name can't pass the check with a
+ * public address and connect to a private one a moment later (DNS rebinding).
+ */
+function guardedLookup(resolve: HostResolver, isBlocked: (ip: string) => boolean): LookupFunction {
+  return (hostname, options, callback) => {
+    resolve(hostname).then(
+      (addresses) => {
+        if (addresses.length === 0) {
+          callback(
+            Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' }),
+            '',
+          );
+        } else if (addresses.some(isBlocked)) {
+          callback(new BlockedAddressError(hostname), '');
+        } else if (options.all) {
+          callback(
+            null,
+            addresses.map((address) => ({ address, family: isIP(address) })),
+          );
+        } else {
+          callback(null, addresses[0]!, isIP(addresses[0]!));
+        }
+      },
+      (error: NodeJS.ErrnoException) => callback(error, ''),
+    );
+  };
+}
+
+export interface SafeDispatcherOptions extends UrlSafetyOptions {
+  /** Which addresses to refuse. Tests swap it to let one local test server through. */
+  isBlocked?: (ip: string) => boolean;
+}
+
+/**
+ * The connection pool every outgoing request (monitor checks, webhooks) goes through.
+ * It enforces the SSRF guard at the moment of connecting, on every connection, including
+ * each redirect hop. The URL check at creation stays too, for a clear 400 early on.
+ */
+export function createSafeDispatcher({
+  allowPrivate,
+  resolve = resolveHost,
+  isBlocked = isPrivateAddress,
+}: SafeDispatcherOptions): Dispatcher {
+  if (allowPrivate) return new Agent();
+
+  const connect = buildConnector({ lookup: guardedLookup(resolve, isBlocked) });
+  return new Agent({
+    connect(options, callback) {
+      // An IP literal needs no lookup, so net.connect would skip the guarded lookup.
+      const host = options.hostname.replace(/^\[(.*)\]$/, '$1');
+      if (isIP(host) && isBlocked(host)) {
+        callback(new BlockedAddressError(host), null);
+        return;
+      }
+      connect(options, callback);
+    },
+  });
 }

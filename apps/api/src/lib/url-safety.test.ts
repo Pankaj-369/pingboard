@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { checkUrlSafety, isPrivateAddress, type HostResolver } from './url-safety.js';
+import { checkUrlSafety, embeddedIPv4, isPrivateAddress, type HostResolver } from './url-safety.js';
 
 describe('isPrivateAddress', () => {
   it.each([
@@ -20,6 +20,16 @@ describe('isPrivateAddress', () => {
     'fe80::1', // IPv6 link-local
     '::ffff:127.0.0.1', // IPv4-mapped IPv6 loopback
     '::ffff:169.254.169.254',
+    '::ffff:a9fe:a9fe', // the same, written in hex
+    '::ffff:7f00:1', // ::ffff:127.0.0.1 in hex
+    '::127.0.0.1', // IPv4-compatible (deprecated form)
+    '::a00:1', // IPv4-compatible 10.0.0.1 in hex
+    '2002:a9fe:a9fe::1', // 6to4 wrapping 169.254.169.254
+    '2002:c0a8:101::', // 6to4 wrapping 192.168.1.1
+    '2002:7f00:1:abcd::5', // 6to4 wrapping 127.0.0.1
+    '64:ff9b::10.0.0.1', // NAT64 wrapping 10.0.0.1
+    '64:ff9b::a9fe:a9fe', // NAT64 wrapping 169.254.169.254
+    'fe80::1%eth0', // link-local with a zone id
   ])('blocks %s', (ip) => {
     expect(isPrivateAddress(ip)).toBe(true);
   });
@@ -31,12 +41,30 @@ describe('isPrivateAddress', () => {
     '172.32.0.0', // just above it
     '2606:4700:4700::1111',
     '::ffff:8.8.8.8',
+    '::ffff:808:808', // ::ffff:8.8.8.8 in hex
+    '2002:808:808::1', // 6to4 wrapping a public address
+    '64:ff9b::8.8.8.8', // NAT64 wrapping a public address
   ])('allows public address %s', (ip) => {
     expect(isPrivateAddress(ip)).toBe(false);
   });
 
   it('treats something that is not an IP as unsafe', () => {
     expect(isPrivateAddress('example.com')).toBe(true);
+  });
+});
+
+describe('embeddedIPv4', () => {
+  it.each([
+    ['::ffff:1.2.3.4', '1.2.3.4'],
+    ['::ffff:102:304', '1.2.3.4'],
+    ['0:0:0:0:0:ffff:0102:0304', '1.2.3.4'],
+    ['::1.2.3.4', '1.2.3.4'],
+    ['2002:102:304::', '1.2.3.4'],
+    ['64:ff9b::102:304', '1.2.3.4'],
+    ['2606:4700:4700::1111', null],
+    ['64:ff9b:1::102:304', null], // local-use NAT64 prefix, not the well-known one
+  ])('%s -> %s', (ip, expected) => {
+    expect(embeddedIPv4(ip)).toBe(expected);
   });
 });
 

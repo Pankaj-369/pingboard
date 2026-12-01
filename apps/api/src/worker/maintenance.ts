@@ -31,9 +31,19 @@ const startOfTodayUtc = sql`((now() at time zone 'utc')::date)::timestamp at tim
  * and later runs only add yesterday (plus any day missed earlier).
  *
  * The upsert makes it idempotent: running it twice gives the same rows.
- * Returns the number of (monitor, day) rows written.
+ * Returns the number of (monitor, day) rows written. `monitorIds` limits it to those
+ * monitors (the demo seed uses it so it never touches other organisations' data).
  */
-export async function rollUpCompleteDays(db: Database): Promise<number> {
+export async function rollUpCompleteDays(
+  db: Pick<Database, 'execute'>,
+  monitorIds?: string[],
+): Promise<number> {
+  const onlyThese = monitorIds
+    ? sql`and c.monitor_id = any(array[${sql.join(
+        monitorIds.map((id) => sql`${id}`),
+        sql`, `,
+      )}]::uuid[])`
+    : sql``;
   const result = await db.execute(sql`
     insert into daily_monitor_stats
       (monitor_id, day, checks, ok_checks, uptime_pct, avg_response_ms, p95_response_ms)
@@ -49,6 +59,7 @@ export async function rollUpCompleteDays(db: Database): Promise<number> {
       round(percentile_cont(0.95) within group (order by c.response_time_ms))::int
     from checks c
     where c.checked_at < ${startOfTodayUtc}
+      ${onlyThese}
       and not exists (
         select 1 from daily_monitor_stats s
         where s.monitor_id = c.monitor_id and s.day = (c.checked_at at time zone 'utc')::date

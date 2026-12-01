@@ -3,9 +3,11 @@ import {
   bigint,
   boolean,
   check,
+  date,
   index,
   integer,
   jsonb,
+  numeric,
   pgEnum,
   pgTable,
   primaryKey,
@@ -190,6 +192,32 @@ export const checks = pgTable(
   (t) => [
     // Every read is "checks for monitor X, newest first" (recent list, charts, uptime).
     index('checks_monitor_id_checked_at_idx').on(t.monitorId, t.checkedAt.desc()),
+  ],
+);
+
+/**
+ * One row per monitor per complete UTC day, rolled up from `checks` by the daily
+ * maintenance job. Raw checks are deleted after 30 days, but only once their day is in
+ * this table, so long-range views (the 90-day status page) keep working.
+ */
+export const dailyMonitorStats = pgTable(
+  'daily_monitor_stats',
+  {
+    monitorId: uuid('monitor_id')
+      .notNull()
+      .references(() => monitors.id, { onDelete: 'cascade' }),
+    /** UTC calendar day, `YYYY-MM-DD`. */
+    day: date('day', { mode: 'string' }).notNull(),
+    checks: integer('checks').notNull(),
+    okChecks: integer('ok_checks').notNull(),
+    uptimePct: numeric('uptime_pct', { precision: 5, scale: 2, mode: 'number' }).notNull(),
+    // Over the checks that got a response; null when none did (e.g. down all day).
+    avgResponseMs: integer('avg_response_ms'),
+    p95ResponseMs: integer('p95_response_ms'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.monitorId, t.day] }),
+    check('daily_monitor_stats_counts', sql`${t.okChecks} BETWEEN 0 AND ${t.checks}`),
   ],
 );
 

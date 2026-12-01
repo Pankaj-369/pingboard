@@ -3,7 +3,7 @@
 // time the previous one starts, so we never run our own timers or cron.
 import type { Database } from '../db/client.js';
 import { monitors } from '../db/schema.js';
-import { CHECK_JOB, type ChecksQueue } from './queues.js';
+import { CHECK_JOB, MAINTENANCE_JOB, type ChecksQueue, type MaintenanceQueue } from './queues.js';
 
 /** The monitor fields the scheduler needs. */
 export type SchedulableMonitor = Pick<
@@ -76,4 +76,23 @@ export function createMonitorScheduler(queue: ChecksQueue): MonitorScheduler {
   }
 
   return { schedule, unschedule, syncAll };
+}
+
+/**
+ * Every day at 00:15 UTC. Not 00:00: a check that started at 23:59:50 is stored with that
+ * time but only written up to 30 s later (the longest timeout), and the roll-up must see it.
+ */
+export const MAINTENANCE_PATTERN = '15 0 * * *';
+
+/**
+ * Creates (or updates) the daily maintenance job scheduler. Same idea as the check
+ * schedulers, with a cron pattern instead of an interval; upserting it on every worker
+ * start is safe because the key is fixed.
+ */
+export async function scheduleMaintenance(queue: MaintenanceQueue): Promise<void> {
+  await queue.upsertJobScheduler(
+    MAINTENANCE_JOB,
+    { pattern: MAINTENANCE_PATTERN, tz: 'UTC' },
+    { name: MAINTENANCE_JOB, data: {}, opts: JOB_OPTIONS },
+  );
 }

@@ -33,7 +33,8 @@ export function alertChannelsRouter(
   const requireRole = createRequireRole(db);
   const canRead = requireRole(...ROLES.anyMember);
   const canWrite = requireRole(...ROLES.editors);
-  const { toPublicChannel } = alertService;
+  const toPublicChannel = (channel: alertService.AlertChannel) =>
+    alertService.toPublicChannel(channel, secrets);
 
   router.use(requireAuth);
 

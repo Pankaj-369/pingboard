@@ -79,18 +79,20 @@ export function createNotifier({
 async function sendWebhook(
   dispatcher: Dispatcher,
   keyring: SecretKeyring,
-  { url, secret: encryptedSecret }: { url: string; secret: string },
+  stored: { url: string; secret: string },
   notification: Notification,
   sentAt: Date,
 ): Promise<void> {
-  // The only place the plaintext secret exists: decrypted for this one signature, never
-  // stored, logged or returned.
+  // The only place the plaintext URL and secret exist: decrypted for this one request,
+  // never stored, logged or returned.
+  let url: string;
   let secret: string;
   try {
-    secret = decryptSecret(encryptedSecret, keyring);
+    url = decryptSecret(stored.url, keyring);
+    secret = decryptSecret(stored.secret, keyring);
   } catch {
     throw new DeliveryError(
-      'Could not decrypt the webhook signing secret (check ALERT_SECRET_KEY)',
+      'Could not decrypt the webhook settings (check ALERT_SECRET_KEY)',
       'DECRYPT_FAILED',
     );
   }

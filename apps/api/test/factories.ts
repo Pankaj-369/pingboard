@@ -69,7 +69,7 @@ export async function createIncident(values: Partial<NewIncident> & { monitorId:
 
 /**
  * A webhook channel by default; pass `type: 'email', config: { to }` for email. A webhook
- * secret is given in plaintext and stored encrypted, as the API does.
+ * URL and secret are given in plaintext and stored encrypted, as the API does.
  */
 export async function createAlertChannel(values: Partial<NewAlertChannel> & { orgId: string }) {
   const { url, secret, to } = {
@@ -77,7 +77,9 @@ export async function createAlertChannel(values: Partial<NewAlertChannel> & { or
     secret: 'whsec_factory',
     ...values.config,
   } as { url: string; secret: string; to?: string };
-  const config = to ? { to } : { url, secret: encryptSecret(secret, testKeyring) };
+  const config = to
+    ? { to }
+    : { url: encryptSecret(url, testKeyring), secret: encryptSecret(secret, testKeyring) };
   const [channel] = await testDb
     .insert(alertChannels)
     .values({ type: 'webhook', name: 'Ops webhook', ...values, config })

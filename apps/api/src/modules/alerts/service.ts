@@ -11,7 +11,7 @@ import {
 import { AppError } from '../../lib/errors.js';
 import { assertUnderQuota } from '../../lib/quota.js';
 import { assertSafeUrl, type UrlSafetyOptions } from '../../lib/url-safety.js';
-import { encryptSecret, type SecretKeyring } from '../../lib/secret-box.js';
+import { decryptSecret, encryptSecret, type SecretKeyring } from '../../lib/secret-box.js';
 import { generateWebhookSecret } from '../../lib/webhook-signature.js';
 import { buildTestNotification } from './notification.js';
 import type { Notifier } from './notifier.js';
@@ -32,12 +32,20 @@ export function maskWebhookUrl(url: string): string {
   return `${new URL(url).origin}/…`;
 }
 
-export function toPublicChannel(channel: AlertChannel): PublicAlertChannel {
+/**
+ * The stored webhook URL is encrypted, so it is decrypted here only to cut it down to its
+ * origin. If it can't be decrypted (wrong key), the API still answers instead of failing.
+ */
+export function toPublicChannel(channel: AlertChannel, keyring: SecretKeyring): PublicAlertChannel {
   const { config } = channel;
-  return {
-    ...channel,
-    config: 'url' in config ? { url: maskWebhookUrl(config.url) } : { to: config.to },
-  };
+  if (!('url' in config)) return { ...channel, config: { to: config.to } };
+  let url: string;
+  try {
+    url = maskWebhookUrl(decryptSecret(config.url, keyring));
+  } catch {
+    url = '(unreadable: check ALERT_SECRET_KEY)';
+  }
+  return { ...channel, config: { url } };
 }
 
 // Tenant isolation, as for monitors: every query filters on the channel id AND the org id.
@@ -81,9 +89,11 @@ export async function createChannel(
   let secret: string | undefined;
   if (input.type === 'webhook') {
     // The worker will POST to this URL, so it gets the same SSRF guard as monitor URLs.
+    // The guard sees the plaintext; only the stored copy is encrypted (Slack and Discord
+    // webhook URLs are credentials: anyone holding one can post).
     await assertSafeUrl(input.url, urlSafety);
     secret = generateWebhookSecret();
-    config = { url: input.url, secret: encryptSecret(secret, secrets) };
+    config = { url: encryptSecret(input.url, secrets), secret: encryptSecret(secret, secrets) };
   } else {
     config = { to: input.to };
   }
@@ -99,7 +109,7 @@ export async function createChannel(
 }
 
 export async function updateChannel(
-  { db, urlSafety }: ChannelWriteDeps,
+  { db, urlSafety, secrets }: ChannelWriteDeps,
   orgId: string,
   channelId: string,
   patch: UpdateAlertChannelInput,
@@ -110,10 +120,11 @@ export async function updateChannel(
   let nextConfig: AlertChannelConfig = config;
   if ('url' in config) {
     if (patch.to !== undefined) throw wrongField('to', 'email');
-    if (patch.url !== undefined && patch.url !== config.url) {
+    // Compared with the decrypted URL: the ciphertext changes on every encryption.
+    if (patch.url !== undefined && patch.url !== decryptSecret(config.url, secrets)) {
       await assertSafeUrl(patch.url, urlSafety);
       // Same secret: the receiver keeps verifying with the value it already has.
-      nextConfig = { ...config, url: patch.url };
+      nextConfig = { ...config, url: encryptSecret(patch.url, secrets) };
     }
   } else {
     if (patch.url !== undefined) throw wrongField('url', 'webhook');

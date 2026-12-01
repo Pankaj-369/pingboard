@@ -1,5 +1,5 @@
 // The auth flow end to end in the browser app, against a fake API.
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import {
   anonymousHandlers,
@@ -216,6 +216,37 @@ describe('register', () => {
       email: 'ada@example.com',
       password: 'correct horse battery',
       organizationName: 'Analytical Engines',
+    });
+  });
+
+  it('has no invite code field when the server does not require one', async () => {
+    const api = createFakeApi(anonymousHandlers());
+    renderApp('/register', api);
+
+    await screen.findByLabelText('Your name');
+    await waitFor(() =>
+      expect(api.requests.some((r) => r.route === 'GET /api/auth/registration')).toBe(true),
+    );
+    expect(screen.queryByLabelText('Invite code')).not.toBeInTheDocument();
+  });
+
+  it('asks for the invite code when the server requires one, and sends it', async () => {
+    const api = createFakeApi({
+      ...anonymousHandlers(),
+      'GET /api/auth/registration': () => json(200, { inviteRequired: true }),
+      'POST /api/auth/register': () =>
+        apiError(403, 'INVALID_INVITE_CODE', 'A valid invite code is required to register'),
+    });
+    const { user } = renderApp('/register', api);
+
+    await user.type(await screen.findByLabelText('Invite code'), 'wrong-code-123');
+    await fill(user, 'correct horse battery');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'A valid invite code is required to register',
+    );
+    expect(api.requests.find((r) => r.route === 'POST /api/auth/register')?.body).toMatchObject({
+      inviteCode: 'wrong-code-123',
     });
   });
 });

@@ -15,6 +15,9 @@ export const registerSchema = z.object({
   password: newPassword,
   name: z.string().trim().min(1).max(100),
   organizationName: z.string().trim().min(1).max(100),
+  // Only checked when the server has REGISTRATION_INVITE_CODE set. No length rule here:
+  // a rule would hint at the real code's length.
+  inviteCode: z.string().max(1024).optional(),
 });
 
 // No length rules on login: they only matter when a password is created, and

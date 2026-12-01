@@ -60,6 +60,11 @@ const envSchema = z
     ),
     // Port of the worker's own /metrics endpoint (only started when METRICS_TOKEN is set).
     WORKER_METRICS_PORT: z.coerce.number().int().min(1).max(65535).default(9464),
+    // When set, POST /api/auth/register needs this code in `inviteCode`. Unset = anyone
+    // who finds the site can sign up (the server warns about that in production).
+    REGISTRATION_INVITE_CODE: optionalText.pipe(
+      z.string().min(12, 'must be at least 12 characters').optional(),
+    ),
   })
   .refine((env) => !(env.NODE_ENV === 'production' && env.ALLOW_PRIVATE_TARGETS), {
     message: 'must not be true in production',

@@ -65,6 +65,8 @@ export interface AppOptions {
   trustProxy?: number;
   /** Bearer token for GET /metrics (METRICS_TOKEN); undefined = endpoint off (404). */
   metricsToken?: string;
+  /** Code POST /api/auth/register requires (REGISTRATION_INVITE_CODE); undefined = open. */
+  registrationInviteCode?: string;
   /** DNS lookup for the SSRF guard. Tests pass a fake one so they never use real DNS. */
   resolveHost?: HostResolver;
   /** How long a live-events stream may stay open. Tests use a short one. */
@@ -108,7 +110,16 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
     ),
   );
   app.use('/api', createRateLimiter(deps.redis, 'api', options.apiRateLimit ?? API_RATE_LIMIT));
-  app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
+  app.use(
+    '/api/auth',
+    authRouter(
+      deps,
+      options.authRateLimit ?? AUTH_RATE_LIMIT,
+      'registrationInviteCode' in options
+        ? options.registrationInviteCode
+        : env.REGISTRATION_INVITE_CODE,
+    ),
+  );
   app.use('/api/public/status', statusRouter(deps, options.publicRateLimit ?? PUBLIC_RATE_LIMIT));
   // Before the monitors router, which would otherwise see /monitors/:id/incidents (and
   // /stats, /checks) first.

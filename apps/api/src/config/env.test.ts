@@ -28,6 +28,7 @@ describe('parseEnv', () => {
       TRUST_PROXY: 0,
       METRICS_TOKEN: undefined,
       WORKER_METRICS_PORT: 9464,
+      REGISTRATION_INVITE_CODE: undefined,
     });
   });
 
@@ -150,6 +151,24 @@ describe('parseEnv', () => {
 
     it('must be long enough to be hard to guess', () => {
       expect(() => parseEnv({ ...required, METRICS_TOKEN: 'short' })).toThrow(/24 characters/);
+    });
+  });
+
+  describe('REGISTRATION_INVITE_CODE', () => {
+    it('is optional (blank counts as unset)', () => {
+      expect(
+        parseEnv({ ...required, REGISTRATION_INVITE_CODE: ' ' }).REGISTRATION_INVITE_CODE,
+      ).toBeUndefined();
+    });
+
+    it('must be at least 12 characters when set', () => {
+      expect(() => parseEnv({ ...required, REGISTRATION_INVITE_CODE: 'short-code' })).toThrow(
+        /12 characters/,
+      );
+      expect(
+        parseEnv({ ...required, REGISTRATION_INVITE_CODE: 'c'.repeat(12) })
+          .REGISTRATION_INVITE_CODE,
+      ).toBe('c'.repeat(12));
     });
   });
 });

@@ -7,6 +7,7 @@ import {
   type HostResolver,
 } from '../lib/url-safety.js';
 import {
+  classifyCheckError,
   describeCheckError,
   executeCheck,
   isExpectedStatus,
@@ -79,6 +80,7 @@ describe('executeCheck against a local server', () => {
       statusCode: null,
       responseTimeMs: null,
       error: 'Timed out after 200 ms',
+      errorCode: 'TIMEOUT',
     });
     expect(Date.now() - started).toBeLessThan(2000);
   });
@@ -146,6 +148,7 @@ describe('executeCheck against a local server', () => {
       statusCode: null,
       responseTimeMs: null,
       error: 'Connection refused',
+      errorCode: 'ECONNREFUSED',
     });
   });
 });
@@ -156,6 +159,7 @@ describe('executeCheck with the SSRF guard at connection time', () => {
     statusCode: null,
     responseTimeMs: null,
     error: 'Refused: the host points to a private or internal network address',
+    errorCode: 'ERR_BLOCKED_ADDRESS',
   };
   const port = () => new URL(server.url).port;
 
@@ -242,6 +246,15 @@ describe('describeCheckError', () => {
     [undefined, 'something odd', 'Request failed: something odd'],
   ])('maps %s (%s)', (code, message, expected) => {
     expect(describeCheckError(fetchFailed(code, message), 1000)).toBe(expected);
+  });
+
+  it.each([
+    ['ECONNREFUSED', 'connect ECONNREFUSED 1.2.3.4:80', 'ECONNREFUSED'],
+    ['CERT_HAS_EXPIRED', 'certificate has expired', 'TLS_ERROR'],
+    [undefined, 'bad port', 'BAD_PORT'],
+    [undefined, 'something odd', 'REQUEST_FAILED'],
+  ])('gives %s (%s) the stable code %s', (code, message, expected) => {
+    expect(classifyCheckError(fetchFailed(code, message), 1000).code).toBe(expected);
   });
 
   it('maps an abort to a timeout message', () => {

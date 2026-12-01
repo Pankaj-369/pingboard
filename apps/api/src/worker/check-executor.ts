@@ -18,6 +18,17 @@ export interface CheckResult {
   responseTimeMs: number | null;
   /** Human-readable reason when ok is false, shown on the dashboard. */
   error: string | null;
+  /**
+   * A stable, machine-readable reason when ok is false (TIMEOUT, ECONNREFUSED,
+   * UNEXPECTED_STATUS, ...), for logs and metrics. Never contains a host name. Not stored.
+   */
+  errorCode: string | null;
+}
+
+/** Why a request failed: a stable code plus the message shown on the dashboard. */
+export interface CheckError {
+  code: string;
+  message: string;
 }
 
 const USER_AGENT = 'Pingboard/0.1 (uptime monitor)';
@@ -55,30 +66,37 @@ function isTlsErrorCode(code: string): boolean {
 }
 
 /**
- * Turns whatever fetch threw into a short message for the dashboard. fetch wraps the
- * real reason: it throws `TypeError: fetch failed` with the network error in `cause`.
+ * Turns whatever fetch threw into a code and a short message for the dashboard. fetch
+ * wraps the real reason: it throws `TypeError: fetch failed` with the network error in
+ * `cause`.
  */
-export function describeCheckError(error: unknown, timeoutMs: number): string {
+export function classifyCheckError(error: unknown, timeoutMs: number): CheckError {
   if (error instanceof Error && error.name === 'AbortError') {
-    return `Timed out after ${timeoutMs} ms`;
+    return { code: 'TIMEOUT', message: `Timed out after ${timeoutMs} ms` };
   }
 
   const cause = error instanceof Error ? error.cause : undefined;
   const code = (cause as { code?: unknown } | undefined)?.code;
   const causeMessage = cause instanceof Error ? cause.message : undefined;
 
-  let message: string;
+  let result: CheckError;
   if (typeof code === 'string' && NETWORK_ERRORS[code]) {
-    message = NETWORK_ERRORS[code];
+    result = { code, message: NETWORK_ERRORS[code] };
   } else if (typeof code === 'string' && isTlsErrorCode(code)) {
-    message = `TLS error: ${causeMessage ?? code}`;
+    result = { code: 'TLS_ERROR', message: `TLS error: ${causeMessage ?? code}` };
   } else if (causeMessage === 'bad port') {
     // fetch refuses a list of ports used by other protocols (e.g. 25 for SMTP).
-    message = 'Port not allowed for HTTP requests';
+    result = { code: 'BAD_PORT', message: 'Port not allowed for HTTP requests' };
   } else {
-    message = `Request failed: ${causeMessage ?? (error instanceof Error ? error.message : String(error))}`;
+    const detail = causeMessage ?? (error instanceof Error ? error.message : String(error));
+    result = { code: 'REQUEST_FAILED', message: `Request failed: ${detail}` };
   }
-  return message.slice(0, MAX_ERROR_LENGTH);
+  return { ...result, message: result.message.slice(0, MAX_ERROR_LENGTH) };
+}
+
+/** Just the message of classifyCheckError. */
+export function describeCheckError(error: unknown, timeoutMs: number): string {
+  return classifyCheckError(error, timeoutMs).message;
 }
 
 /**
@@ -97,11 +115,12 @@ export async function executeCheck(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), target.timeoutMs);
   const startedAt = performance.now();
-  const failed = (error: string): CheckResult => ({
+  const failed = ({ code, message }: CheckError): CheckResult => ({
     ok: false,
     statusCode: null,
     responseTimeMs: null,
-    error,
+    error: message,
+    errorCode: code,
   });
 
   try {
@@ -119,10 +138,18 @@ export async function executeCheck(
 
       const location = response.headers.get('location');
       if (REDIRECT_STATUSES.has(response.status) && location) {
-        if (hop === MAX_REDIRECTS) return failed(`Too many redirects (more than ${MAX_REDIRECTS})`);
+        if (hop === MAX_REDIRECTS) {
+          return failed({
+            code: 'TOO_MANY_REDIRECTS',
+            message: `Too many redirects (more than ${MAX_REDIRECTS})`,
+          });
+        }
         const next = new URL(location, url);
         if (next.protocol !== 'http:' && next.protocol !== 'https:') {
-          return failed(`Redirect to an unsupported protocol (${next.protocol})`);
+          return failed({
+            code: 'UNSUPPORTED_REDIRECT',
+            message: `Redirect to an unsupported protocol (${next.protocol})`,
+          });
         }
         url = next.href;
         continue;
@@ -135,12 +162,13 @@ export async function executeCheck(
         statusCode: response.status,
         responseTimeMs,
         error: ok ? null : unexpectedStatusMessage(response.status, target.expectedStatus),
+        errorCode: ok ? null : 'UNEXPECTED_STATUS',
       };
     }
   } catch (error) {
-    // new URL() throws a TypeError for a garbage Location header; describeCheckError
+    // new URL() throws a TypeError for a garbage Location header; classifyCheckError
     // turns that into "Request failed: Invalid URL".
-    return failed(describeCheckError(error, target.timeoutMs));
+    return failed(classifyCheckError(error, target.timeoutMs));
   } finally {
     clearTimeout(timer);
   }

@@ -58,23 +58,16 @@ const notifier = createNotifier({
 
 const worker = new Worker<CheckJobData, CheckOutcome>(
   CHECKS_QUEUE,
-  (job) => processCheck({ db, events, alerts, dispatcher }, job.data),
+  (job) => processCheck({ db, events, alerts, dispatcher, log }, job.data),
   // Checks mostly wait on the network, so one process can run many at once.
   { connection: redis, concurrency: WORKER_CONCURRENCY },
 );
 
+// Each check outcome is logged by processCheck itself; here only incident changes.
 worker.on('completed', (_job, outcome) => {
-  if (outcome.status === 'skipped') {
-    log.info({ monitorId: outcome.monitorId, reason: outcome.reason }, 'Check skipped');
-  } else {
-    const { ok, statusCode, responseTimeMs, error } = outcome.result;
-    log.debug(
-      { monitorId: outcome.monitorId, ok, statusCode, responseTimeMs, error },
-      'Check done',
-    );
-    for (const { type, incident } of outcome.incidentChanges) {
-      log.info({ monitorId: outcome.monitorId, incidentId: incident.id }, `Incident ${type}`);
-    }
+  if (outcome.status !== 'checked') return;
+  for (const { type, incident } of outcome.incidentChanges) {
+    log.info({ monitorId: outcome.monitorId, incidentId: incident.id }, `Incident ${type}`);
   }
 });
 // A failed job means a bug or an outage of our own (e.g. database down), not a site
@@ -91,24 +84,15 @@ const alertWorker = new Worker<AlertJobData, AlertOutcome>(
   ALERTS_QUEUE,
   // attemptsMade counts the failed attempts so far, so this attempt is attemptsMade + 1.
   (job) =>
-    processAlert({ db, notifier }, job.data, {
+    processAlert({ db, notifier, log }, job.data, {
       number: job.attemptsMade + 1,
       max: job.opts.attempts ?? 1,
     }),
   { connection: redis, concurrency: ALERT_WORKER_CONCURRENCY },
 );
 
-alertWorker.on('completed', (_job, outcome) => {
-  log.info(outcome, outcome.status === 'sent' ? 'Alert sent' : 'Alert skipped');
-});
-// A failed attempt: the receiver refused or was unreachable. BullMQ retries with backoff
-// until the attempts run out. The error never contains the webhook URL.
-alertWorker.on('failed', (job, error) => {
-  log.warn(
-    { deliveryId: job?.data.deliveryId, attempt: job?.attemptsMade, err: error.message },
-    'Alert attempt failed',
-  );
-});
+// Every attempt (sent, retrying, failed, skipped) is logged by processAlert itself. A
+// failed attempt is retried by BullMQ with backoff until the attempts run out.
 alertWorker.on('error', (error) => {
   log.error({ err: error }, 'Alert worker error');
 });

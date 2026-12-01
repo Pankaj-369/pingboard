@@ -1,7 +1,7 @@
 // The processor against the real test database and a local HTTP server.
 import { asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { testDb, testDispatcher, testPool } from '../../test/db.js';
+import { testDb, testDispatcher, testLog, testPool } from '../../test/db.js';
 import { createAlertChannel, createMonitor, createOrganization } from '../../test/factories.js';
 import { startTestServer, type TestServer } from '../../test/http-server.js';
 import { alertDeliveries, checks, incidents, monitors } from '../db/schema.js';
@@ -28,7 +28,7 @@ const alerts: AlertEnqueuer = {
     return Promise.resolve();
   },
 };
-const deps = { db: testDb, events, alerts, dispatcher: testDispatcher };
+const deps = { db: testDb, events, alerts, dispatcher: testDispatcher, log: testLog };
 
 beforeAll(async () => {
   server = await startTestServer();

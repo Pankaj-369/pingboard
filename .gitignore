@@ -19,6 +19,9 @@ npm-debug.log*
 # Test coverage
 coverage/
 
+# Database backups on the server (scripts/backup-db.sh)
+backups/
+
 # Editors and OS
 .vscode/*
 !.vscode/extensions.json

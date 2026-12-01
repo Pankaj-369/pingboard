@@ -113,9 +113,14 @@ The list adds `uptime24h` (percentage of successful checks in the last 24 hours)
 when the monitor has no checks in that window. They are computed in one SQL query.
 
 **SSRF guard:** a monitor's URL must resolve only to public IP addresses. Private, loopback
-and link-local targets (e.g. `localhost`, `10.x`, `169.254.169.254`) are refused with
-`400 UNSAFE_URL`. To monitor local services during development, set
+and link-local targets (e.g. `localhost`, `10.x`, `169.254.169.254`, and IPv6 forms that wrap
+them such as `::ffff:7f00:1`, `2002:a9fe:a9fe::` or `64:ff9b::10.0.0.1`) are refused with
+`400 UNSAFE_URL`. The same rule is enforced again on every connection the worker makes (see
+[Security](#security)). To monitor local services during development, set
 `ALLOW_PRIVATE_TARGETS=true` in `.env` (refused when `NODE_ENV=production`).
+
+Each organisation can have at most 50 monitors and 10 alert channels; one more is refused
+with `403 QUOTA_EXCEEDED`.
 
 ### Monitor stats and checks
 
@@ -181,8 +186,10 @@ Daily uptime is computed in SQL per UTC day (`modules/status/daily-uptime.ts`). 
 without checks (paused, not created yet, worker down) has `uptime: null`: no data, not 100%.
 
 Responses are cached in Redis by slug: a page for 30 s, a `404` for 10 s. `X-Cache: HIT` or
-`MISS` shows which. Changing an organisation's name or slug clears its cache entries. The
-endpoint is rate limited per IP (60 requests per minute).
+`MISS` shows which. Changing an organisation's name or slug, renaming or deleting a public
+monitor, or making a monitor public or private clears the cache entry at once; check results
+don't (they may show up to 30 s late). The endpoint is rate limited per IP (60 requests per
+minute).
 
 ### Incidents
 
@@ -201,19 +208,19 @@ Query: `status=open|resolved` (default both), `limit` (1–100, default 50). Eac
 
 All under `/api/orgs/:orgId/alert-channels`. Any member can read; admins and owners can write.
 
-| Endpoint                | What it does                                                                        |
-| ----------------------- | ----------------------------------------------------------------------------------- |
-| `GET /`                 | List the org's channels                                                             |
-| `POST /`                | Create a channel: `{ type: "webhook", name, url }` or `{ type: "email", name, to }` |
-| `GET /:channelId`       | Get one channel                                                                     |
-| `PATCH /:channelId`     | Change `name`, `enabled`, and `url` (webhook) or `to` (email)                       |
-| `DELETE /:channelId`    | Delete a channel                                                                    |
-| `POST /:channelId/test` | Send a test notification now; `502 DELIVERY_FAILED` if it fails                     |
+| Endpoint                | What it does                                                                            |
+| ----------------------- | --------------------------------------------------------------------------------------- |
+| `GET /`                 | List the org's channels                                                                 |
+| `POST /`                | Create a channel: `{ type: "webhook", name, url }` or `{ type: "email", name, to }`     |
+| `GET /:channelId`       | Get one channel                                                                         |
+| `PATCH /:channelId`     | Change `name`, `enabled`, and `url` (webhook) or `to` (email)                           |
+| `DELETE /:channelId`    | Delete a channel                                                                        |
+| `POST /:channelId/test` | Send a test notification now (5 per minute per user); `502 DELIVERY_FAILED` if it fails |
 
 Creating a webhook channel returns its signing `secret` once. It is never shown again, and
 webhook URLs are shown only as their origin (`https://hooks.slack.com/…`), because Slack and
-Discord webhook URLs are credentials themselves. Webhook URLs get the same SSRF guard as
-monitor URLs.
+Discord webhook URLs are credentials themselves. The secret is stored encrypted (see
+[Security](#security)). Webhook URLs get the same SSRF guard as monitor URLs.
 
 **Webhooks** are `POST`ed as JSON:
 
@@ -258,9 +265,11 @@ The API and the worker are two processes built from the same code (`server.ts` a
    first check runs right away.
 2. The worker (`npm run dev:worker -w apps/api`, or `start:worker` after a build) takes jobs
    from the `checks` queue, 10 at a time. For each one it loads the monitor from the
-   database and makes the HTTP request (timeout via `AbortController`, redirects followed).
+   database and makes the HTTP request (timeout via `AbortController`). Redirects are
+   followed by our code, at most 5, each hop going through the SSRF guard again.
 3. Failures are stored with a readable error such as `Timed out after 10000 ms`,
-   `DNS lookup failed: host not found`, `Connection refused` or `TLS error: ...`.
+   `DNS lookup failed: host not found`, `Connection refused`, `TLS error: ...` or
+   `Refused: the host points to a private or internal network address`.
 4. In one transaction, with the monitor row locked (`SELECT … FOR UPDATE`), it stores the
    check, runs the incident state machine (`worker/incident-state.ts`) and saves the result:
    - `failureThreshold` failures in a row → status `down`, an incident opens. It starts
@@ -286,6 +295,35 @@ The API and the worker are two processes built from the same code (`server.ts` a
 Both processes shut down gracefully on `SIGTERM`/`SIGINT`. The API stops accepting requests,
 and the worker waits for the checks and alerts in progress (up to 35 s). Then both close the
 queues, Redis and the database pool.
+
+## Security
+
+- **SSRF at connection time.** Every outgoing request (monitor checks and webhooks) goes
+  through one undici `Agent` (`createSafeDispatcher` in `apps/api/src/lib/url-safety.ts`).
+  Its DNS lookup refuses private, loopback and link-local addresses, and the socket then
+  connects to exactly the address that was checked. So a name that was public when the
+  monitor was created but points at `10.0.0.5` later (DNS rebinding), or a redirect to
+  `169.254.169.254`, fails the check without a request ever being sent.
+- **Encrypted webhook secrets.** Signing secrets are stored as
+  `enc:v<key version>:<iv>:<tag>:<ciphertext>` (AES-256-GCM, key `ALERT_SECRET_KEY`). Only
+  the notifier decrypts them, at send time. `npm run db:migrate` encrypts any plaintext
+  secret left from before and re-encrypts secrets from an older key version.
+  **Rotating the key:** set the new key in `ALERT_SECRET_KEY`, raise
+  `ALERT_SECRET_KEY_VERSION`, put the old one in `ALERT_SECRET_PREVIOUS_KEYS` as
+  `"<old version>:<old key>"`, run `npm run db:migrate`, then remove the old key.
+- **Rate limits** (Redis, per window of one minute): 300 requests per IP on all of `/api`,
+  10 per 15 minutes on login/register, 60 per IP on the public status page, 5 test
+  notifications per user, 30 live-events tickets per user and 30 stream connections per IP.
+- **Client IP behind a proxy.** `TRUST_PROXY` is the number of proxies in front of the API.
+  Leave it at `0` when clients connect directly: `X-Forwarded-For` is then ignored, because
+  anyone can send that header to get a fresh rate-limit allowance. Behind Caddy set
+  `TRUST_PROXY=1`, so the limits count the client address Caddy reports instead of Caddy's
+  own address (which would put every user in one bucket).
+- **Headers.** helmet on every response, with a CSP of `default-src 'none'` (the API only
+  serves JSON). No CORS headers are sent: the web app reaches the API on its own origin
+  through the proxy, so other sites can't read API responses. JSON bodies are capped at
+  100 kb (`413 PAYLOAD_TOO_LARGE`).
+- **Quotas:** 50 monitors and 10 alert channels per organisation.
 
 ## Web app
 

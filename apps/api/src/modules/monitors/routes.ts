@@ -19,10 +19,10 @@ function monitorIdOf(req: Request): string {
 
 /** Mounted at /api/orgs/:orgId/monitors. Members read; admins and owners write. */
 export function monitorsRouter(
-  { db, scheduler, events }: AppDeps,
+  { db, redis, scheduler, events }: AppDeps,
   urlSafety: UrlSafetyOptions,
 ): Router {
-  const writeDeps: monitorService.MonitorWriteDeps = { db, scheduler, urlSafety, events };
+  const writeDeps: monitorService.MonitorWriteDeps = { db, scheduler, urlSafety, events, redis };
   // mergeParams: makes :orgId from the mount path visible to requireRole.
   const router = Router({ mergeParams: true });
   const requireRole = createRequireRole(db);

@@ -218,6 +218,56 @@ describe('caching', () => {
   });
 });
 
+describe('cache invalidation on monitor changes', () => {
+  const cached = async () => (await testRedis.exists(statusCacheKey(slug))) === 1;
+  const patchMonitor = (id: string, body: object) =>
+    request(app).patch(`/api/orgs/${orgId}/monitors/${id}`).set(ownerAuth).send(body).expect(200);
+  const names = (res: request.Response) => (res.body as PageJson).monitors.map((m) => m.name);
+
+  it('drops the page when a public monitor is renamed', async () => {
+    await fetchPage(slug);
+
+    await patchMonitor(apiMonitorId, { name: 'Public API' });
+
+    expect(await cached()).toBe(false);
+    expect(names(await fetchPage(slug))).toContain('Public API');
+  });
+
+  it('drops the page when a monitor is made public, and when it is made private', async () => {
+    const hidden = await createMonitor({ orgId, name: 'Billing' });
+    await fetchPage(slug);
+
+    await patchMonitor(hidden.id, { isPublic: true });
+    expect(names(await fetchPage(slug))).toContain('Billing');
+
+    await patchMonitor(hidden.id, { isPublic: false });
+    expect(names(await fetchPage(slug))).not.toContain('Billing');
+  });
+
+  it('drops the page when a public monitor is deleted', async () => {
+    const doomed = await createMonitor({ orgId, name: 'Legacy', isPublic: true });
+    await testRedis.del(statusCacheKey(slug));
+    expect(names(await fetchPage(slug))).toContain('Legacy');
+
+    await request(app)
+      .delete(`/api/orgs/${orgId}/monitors/${doomed.id}`)
+      .set(ownerAuth)
+      .expect(204);
+
+    expect(names(await fetchPage(slug))).not.toContain('Legacy');
+  });
+
+  it('keeps the page for changes visitors cannot see', async () => {
+    const internal = await createMonitor({ orgId, name: 'Private thing' });
+    await fetchPage(slug);
+
+    await patchMonitor(internal.id, { name: 'Still private' });
+    await patchMonitor(apiMonitorId, { failureThreshold: 5 });
+
+    expect(await cached()).toBe(true);
+  });
+});
+
 describe('rate limit', () => {
   it('limits requests per IP, cached answers included', async () => {
     const limited = buildTestApp({ publicRateLimit: { limit: 2, windowMs: 60_000 } });

@@ -126,7 +126,9 @@ monitors and alert channels; only `owner` can manage members and org settings.
 - SSRF guard: before each check, resolve the hostname and refuse private, loopback and link-local
   IPs unless `ALLOW_PRIVATE_TARGETS=true` (dev only).
 - Rate limit auth routes strictly and other routes loosely (Redis-backed store).
-- helmet, CORS limited to `WEB_ORIGIN`, cookies `httpOnly`, `secure` in production, `sameSite=lax`.
+- helmet (CSP `default-src 'none'`). No CORS: the browser reaches the API on the web app's own origin
+  through the proxy (Vite in development, Caddy in production), so the API sends no CORS headers.
+  Cookies `httpOnly`, `secure` in production, `sameSite=lax`.
 - Secrets only in `.env` (git-ignored). Keep `.env.example` up to date with every variable.
 
 ---

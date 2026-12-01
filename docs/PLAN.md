@@ -228,6 +228,11 @@ github.com/numenta/NAB, Lavin & Ahmad 2015).
 - `docs/DEPLOY.md`: Oracle Cloud Always Free VM step by step (instance, firewall/security list,
   Docker install, DNS or free subdomain, `.env`, first deploy, backups with `pg_dump` cron)
 - Optional: GitHub Actions deploy job over SSH on merge to `main`
+- Deployment checklist (from PR 12), in DEPLOY.md:
+  - `ALERT_SECRET_KEY`: 32 random bytes, base64 (`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`); required in production
+  - `TRUST_PROXY=1` (the API sits behind Caddy), so per-IP rate limits see the real client IP
+  - `METRICS_TOKEN`: a long random string; required in production. Prometheus scrapes the API's `/metrics` and the worker's port `9464`, both with `Authorization: Bearer <token>`; neither is exposed through Caddy
+  - Run `npm run db:migrate` **before** starting the new API and worker: it applies the schema and encrypts webhook URLs and secrets; webhooks stored in plaintext fail until it has run
 
 > **Prompt:** Implement PR 14 from docs/PLAN.md following CLAUDE.md. Branch chore/deploy. Write DEPLOY.md for someone deploying to a VM for the first time.
 

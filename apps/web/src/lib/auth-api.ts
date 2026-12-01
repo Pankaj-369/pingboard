@@ -38,8 +38,7 @@ export const authApi = {
   register: (client: ApiClient, input: RegisterInput) =>
     client.request<Session>('/api/auth/register', { method: 'POST', body: input }),
 
-  registration: (client: ApiClient) =>
-    client.request<RegistrationInfo>('/api/auth/registration'),
+  registration: (client: ApiClient) => client.request<RegistrationInfo>('/api/auth/registration'),
 
   logout: (client: ApiClient) => client.request<void>('/api/auth/logout', { method: 'POST' }),
 

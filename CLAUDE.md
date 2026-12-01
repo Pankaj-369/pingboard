@@ -158,6 +158,8 @@ npm run build               # production builds
 - Worker logic is tested by calling processor functions directly, using a local HTTP test server
   that returns chosen status codes or delays.
 - Run `npm run typecheck && npm run lint && npm test` before every commit that ends a PR.
+- Run `npm run format:check` before **every** commit. CI runs it as a required check;
+  fix failures with `npx prettier --write <file>`.
 
 ---
 
@@ -178,6 +180,6 @@ npm run build               # production builds
 ## Definition of done (every PR)
 
 - Scope matches the PR in `docs/PLAN.md`; nothing from later PRs sneaks in.
-- typecheck, lint and tests pass locally and in CI.
+- format:check, typecheck, lint and tests pass locally and in CI.
 - `.env.example`, README and docs updated if behaviour or setup changed.
 - PR opened with the description format above.

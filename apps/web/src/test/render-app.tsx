@@ -79,6 +79,7 @@ export const anonymousHandlers = (): Record<string, Handler> => ({
     apiError(401, 'INVALID_REFRESH_TOKEN', 'Session expired, please log in again'),
   'GET /api/auth/me': () => apiError(401, 'UNAUTHENTICATED', 'Missing or invalid access token'),
   'POST /api/auth/logout': () => new Response(null, { status: 204 }),
+  'GET /api/auth/registration': () => json(200, { inviteRequired: false }),
 });
 
 export function renderApp(

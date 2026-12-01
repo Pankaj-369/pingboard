@@ -1,8 +1,8 @@
 // Daily uptime per monitor, per UTC day, for the status page bars.
 //
-// Everything that reads daily uptime goes through getDailyUptime. Today it aggregates raw
-// checks; once raw checks are only kept for 30 days (PR 12), this one function switches to
-// a daily roll-up table, and nothing else has to change.
+// Everything that reads daily uptime goes through getDailyUptime. Complete days come from
+// the daily_monitor_stats roll-up (raw checks are deleted after 30 days); today, which is
+// never rolled up, comes from raw checks.
 import { sql } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 
@@ -19,6 +19,10 @@ export interface DayUptime {
  * The last `days` UTC days (today included, oldest first) for each monitor. A day without
  * checks (paused, not created yet, worker down) has `uptime: null`: we don't know how the
  * site did, so it is "no data", never 100%.
+ *
+ * A complete day uses its roll-up row. A complete day without one (only between a deploy
+ * and the first maintenance run, or if a run failed) falls back to raw checks, so the
+ * page never shows a gap that the raw data could fill.
  */
 export async function getDailyUptime(
   db: Database,
@@ -48,7 +52,13 @@ export async function getDailyUptime(
       select d::date as day
       from generate_series(${firstDay}, ${today}, interval '1 day') as d
     ),
-    per_day as (
+    rolled_up as (
+      select monitor_id, day, checks, ok_checks
+      from daily_monitor_stats
+      where monitor_id = any(${ids}) and day >= ${firstDay} and day < ${today}
+    ),
+    -- Raw checks only cover the last 30 days (retention), so this stays a small scan.
+    raw as (
       select
         monitor_id,
         (checked_at at time zone 'utc')::date as day,
@@ -58,6 +68,14 @@ export async function getDailyUptime(
       where monitor_id = any(${ids})
         and checked_at >= (${firstDay})::timestamp at time zone 'utc'
       group by 1, 2
+    ),
+    per_day as (
+      select * from rolled_up
+      union all
+      select raw.* from raw
+      where not exists (
+        select 1 from rolled_up r where r.monitor_id = raw.monitor_id and r.day = raw.day
+      )
     )
     select
       m.id as monitor_id,

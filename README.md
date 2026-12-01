@@ -416,6 +416,21 @@ Refreshes of the access token take turns across browser tabs (Web Locks), so two
 send the same one-time refresh cookie. Only a `401`/`403` from the refresh endpoint ends the
 session; when the server is unreachable or returns `5xx`, the session is kept.
 
+## Deployment
+
+Production runs with Docker Compose on one VM (`docker-compose.prod.yml`): Caddy (automatic
+HTTPS) in front of the web app and the API, plus the worker, Postgres and Redis on
+internal networks. [docs/DEPLOY.md](docs/DEPLOY.md) walks through a first deployment to an
+Oracle Cloud Always Free ARM VM with a free DuckDNS domain, backups included.
+
+- `apps/api/Dockerfile`: one image for the API, the worker and the migration step;
+  `apps/web/Dockerfile`: the static app served by Caddy. Both build for amd64 and arm64,
+  and CI builds both on every pull request.
+- `bash scripts/smoke-test.sh` starts the whole production stack locally with throwaway
+  secrets and checks it end to end through the proxy (register, create a monitor, live
+  events over SSE, headers, blocked `/metrics`), then removes everything.
+- `scripts/backup-db.sh`: the nightly `pg_dump` with 7 copies kept.
+
 ## Repository layout
 
 ```

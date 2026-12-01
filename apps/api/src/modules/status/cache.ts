@@ -4,7 +4,10 @@
 // 10 s, so a burst of requests for a slug that doesn't exist hits the database once, not
 // every time. The cache is a speed-up only: if Redis fails, the page is built from the
 // database as if there were no cache.
+import { eq } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
+import type { Database } from '../../db/client.js';
+import { organizations } from '../../db/schema.js';
 import { logger } from '../../lib/logger.js';
 
 export interface CachedResponse {
@@ -47,4 +50,21 @@ export async function invalidateStatusPages(redis: Redis, slugs: string[]): Prom
   } catch (error) {
     logger.warn({ err: error }, 'Status page cache invalidation failed');
   }
+}
+
+/**
+ * Drops an org's cached page after a change visitors should see at once: a public
+ * monitor renamed or deleted, or a monitor made public or private. Not after checks:
+ * status changes may show up to 30 s late, which is what the cache is for.
+ */
+export async function invalidateOrgStatusPage(
+  db: Database,
+  redis: Redis,
+  orgId: string,
+): Promise<void> {
+  const [org] = await db
+    .select({ slug: organizations.slug })
+    .from(organizations)
+    .where(eq(organizations.id, orgId));
+  if (org) await invalidateStatusPages(redis, [org.slug]);
 }

@@ -1,4 +1,5 @@
 import { and, asc, eq, getTableColumns, gt, sql } from 'drizzle-orm';
+import type { Redis } from 'ioredis';
 import { ORG_QUOTAS } from '../../config/constants.js';
 import type { Database } from '../../db/client.js';
 import { checks, monitors } from '../../db/schema.js';
@@ -8,6 +9,7 @@ import { assertUnderQuota } from '../../lib/quota.js';
 import { assertSafeUrl, type UrlSafetyOptions } from '../../lib/url-safety.js';
 import type { MonitorScheduler } from '../../worker/scheduler.js';
 import { resolveOpenIncident } from '../incidents/service.js';
+import { invalidateOrgStatusPage } from '../status/cache.js';
 import {
   monitorSettingsSchema,
   type CreateMonitorInput,
@@ -41,6 +43,8 @@ export interface MonitorWriteDeps {
   scheduler: MonitorScheduler;
   urlSafety: UrlSafetyOptions;
   events: OrgEventPublisher;
+  /** For dropping the org's cached public status page after visible changes. */
+  redis: Redis;
 }
 
 // Tenant isolation: every query below filters on BOTH the monitor id and the org id
@@ -142,7 +146,7 @@ function settingsOf(monitor: Monitor): MonitorSettings {
  * timeout is rejected with a 400 instead of failing the DB check constraint.
  */
 export async function updateMonitor(
-  { db, scheduler, urlSafety, events }: MonitorWriteDeps,
+  { db, scheduler, urlSafety, events, redis }: MonitorWriteDeps,
   orgId: string,
   monitorId: string,
   patch: UpdateMonitorInput,
@@ -162,6 +166,10 @@ export async function updateMonitor(
   if (!monitor) throw monitorNotFound();
   await events.publish(orgId, [{ type: 'monitor.updated', monitorId, monitor }]);
 
+  const visibilityChanged = monitor.isPublic !== existing.isPublic;
+  const publicRename = monitor.isPublic && monitor.name !== existing.name;
+  if (visibilityChanged || publicRename) await invalidateOrgStatusPage(db, redis, orgId);
+
   // Only the interval lives in the scheduler; every other field is read from the DB at
   // check time. Re-upserting on every rename would also push the next check back.
   if (monitor.intervalSeconds !== existing.intervalSeconds) await scheduler.schedule(monitor);
@@ -169,16 +177,17 @@ export async function updateMonitor(
 }
 
 export async function deleteMonitor(
-  { db, scheduler, events }: MonitorWriteDeps,
+  { db, scheduler, events, redis }: MonitorWriteDeps,
   orgId: string,
   monitorId: string,
 ): Promise<void> {
-  const deleted = await db
+  const [deleted] = await db
     .delete(monitors)
     .where(inOrg(orgId, monitorId))
-    .returning({ id: monitors.id });
-  if (deleted.length === 0) throw monitorNotFound();
+    .returning({ id: monitors.id, isPublic: monitors.isPublic });
+  if (!deleted) throw monitorNotFound();
   await events.publish(orgId, [{ type: 'monitor.deleted', monitorId }]);
+  if (deleted.isPublic) await invalidateOrgStatusPage(db, redis, orgId);
   await scheduler.unschedule(monitorId);
 }
 

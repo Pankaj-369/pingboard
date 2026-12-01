@@ -240,6 +240,7 @@ Generate each secret **on the server** and paste it into `.env.production`
 | `JWT_ACCESS_SECRET`     | `openssl rand -base64 48`                             |
 | `ALERT_SECRET_KEY`      | `openssl rand -base64 32`                             |
 | `METRICS_TOKEN`         | `openssl rand -hex 32`                                |
+| `REGISTRATION_INVITE_CODE` | `openssl rand -hex 16` (recommended; see section 9) |
 | `TRUST_PROXY`           | `1` (already set)                                     |
 | `ALLOW_PRIVATE_TARGETS` | `false` (already set; must stay false)                |
 | `SMTP_*`                | optional; without them, emails go to the worker log   |
@@ -307,8 +308,25 @@ columns) and remove old ones in a later release, never rename or drop in one go.
    organisation too, with you as owner.
 2. Add a monitor; within a minute its first check shows up live on the dashboard.
 
-Note: registration is open, so anyone who finds the site can create an account (and their
-own separate organisation). They can't see yours.
+   If `REGISTRATION_INVITE_CODE` is set, the page asks for it: paste the code from
+   `.env.production`.
+
+**Who can sign up.** With `REGISTRATION_INVITE_CODE` set, only people you give the code
+to can create an account. Without it, registration is open: anyone who finds the site can
+create an account and their own organisation (they can't see yours), and the API logs a
+warning at every start. Each new organisation gets its own monitor quota, so open sign-up
+lets one person create many organisations and many monitors, all checked from your server.
+Set a code unless you want strangers using your VM:
+
+```bash
+# Fills in the empty REGISTRATION_INVITE_CODE= line from .env.production.example
+sed -i "s/^REGISTRATION_INVITE_CODE=.*/REGISTRATION_INVITE_CODE=$(openssl rand -hex 16)/" .env.production
+grep REGISTRATION_INVITE_CODE .env.production   # the code to share
+dc up -d   # recreates api with the new setting
+```
+
+To let new people in later, give them the code; to stop someone from using an old code,
+generate a new one and run `dc up -d` again. Existing accounts are not affected.
 
 **Health check** (the endpoints aren't routed through Caddy, so ask the API directly):
 
@@ -529,6 +547,8 @@ From `docs/PLAN.md` (PR 12), for the first deploy and whenever settings change:
 - [ ] `METRICS_TOKEN`: long and random (`openssl rand -hex 32`). Required in production.
       `/metrics` (API) and port `9464` (worker) are reachable only on the internal Docker
       networks, never through Caddy or from the host.
+- [ ] `REGISTRATION_INVITE_CODE`: set (`openssl rand -hex 16`) unless open sign-up is
+      intended. Without it the API logs a warning at startup.
 - [ ] `npm run db:migrate` runs **before** the new api and worker start: here the
       `migrate` service does this automatically on every `dc up`
       ([why](#why-the-migration-runs-before-the-new-version-starts)).

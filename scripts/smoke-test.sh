@@ -16,6 +16,7 @@ cd "$(dirname "$0")/.."
 
 PROJECT=pingboard-smoke
 ENV_FILE=.env.smoke # git-ignored (.env.*)
+INVITE_CODE="smoke-invite-$(date +%s)"
 HTTP_PORT=${SMOKE_HTTP_PORT:-8080}
 HTTPS_PORT=${SMOKE_HTTPS_PORT:-8443}
 BASE="https://localhost:${HTTPS_PORT}"
@@ -47,6 +48,7 @@ POSTGRES_PASSWORD=$(secret 24 hex)
 JWT_ACCESS_SECRET=$(secret 48 base64url)
 ALERT_SECRET_KEY=$(secret 32 base64)
 METRICS_TOKEN=$(secret 32 hex)
+REGISTRATION_INVITE_CODE=${INVITE_CODE}
 TRUST_PROXY=1
 ALLOW_PRIVATE_TARGETS=false
 EOF
@@ -90,9 +92,14 @@ done
 pass "Postgres and Redis: no published ports"
 
 step "Register a user through the proxy"
+[[ $(api "$BASE/api/auth/registration" | json 'o.inviteRequired') == true ]] ||
+  fail "invite code not required"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "$BASE/api/auth/register"   -H 'content-type: application/json'   -d '{"email":"nope@example.com","password":"correct horse battery","name":"N","organizationName":"N"}')
+[[ $code == 403 ]] || fail "register without invite code returned $code, expected 403"
+pass "invite code required (403 without it)"
 email="smoke-$(date +%s)@example.com"
 register=$(api -X POST "$BASE/api/auth/register" -H 'content-type: application/json' \
-  -d "{\"email\":\"$email\",\"password\":\"correct horse battery\",\"name\":\"Smoke\",\"organizationName\":\"Smoke Org\"}")
+  -d "{\"email\":\"$email\",\"password\":\"correct horse battery\",\"name\":\"Smoke\",\"organizationName\":\"Smoke Org\",\"inviteCode\":\"$INVITE_CODE\"}")
 token=$(json 'o.accessToken' <<<"$register")
 auth="Authorization: Bearer $token"
 org=$(api "$BASE/api/auth/me" -H "$auth" | json 'o.organizations[0].id')

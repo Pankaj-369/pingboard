@@ -1,4 +1,16 @@
 import { z } from 'zod';
+import { DEV_ALERT_SECRET_KEY, parsePreviousKeys, parseSecretKey } from '../lib/secret-box.js';
+
+/** Runs a parser that throws, as a zod check, so its message becomes the env error. */
+const validWith =
+  (parse: (value: string) => unknown) => (value: string | undefined, ctx: z.RefinementCtx) => {
+    if (value === undefined) return;
+    try {
+      parse(value);
+    } catch (error) {
+      ctx.addIssue({ code: 'custom', message: (error as Error).message });
+    }
+  };
 
 /** An optional setting where a blank line in .env (`SMTP_HOST=`) means "not set". */
 const optionalText = z
@@ -30,11 +42,29 @@ const envSchema = z
     SMTP_USER: optionalText,
     SMTP_PASS: optionalText,
     SMTP_FROM: z.string().min(3).default('Pingboard <alerts@pingboard.local>'),
+    // Encrypts webhook signing secrets in the database (AES-256-GCM): 32 random bytes in
+    // base64. Required in production; development and tests fall back to a fake key.
+    ALERT_SECRET_KEY: optionalText.superRefine(validWith(parseSecretKey)),
+    // Stored with every ciphertext. Raise it when you change ALERT_SECRET_KEY.
+    ALERT_SECRET_KEY_VERSION: z.coerce.number().int().min(1).default(1),
+    // Old keys, still needed to read values they encrypted: "1:<base64>,2:<base64>".
+    ALERT_SECRET_PREVIOUS_KEYS: optionalText.superRefine(validWith(parsePreviousKeys)),
+    // How many proxies sit in front of the API (Express "trust proxy"). 0 = none: the
+    // client IP is the socket address and X-Forwarded-For is ignored, so nobody can fake
+    // their IP to dodge rate limits. 1 behind Caddy, so the real client IP is used.
+    TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
   })
   .refine((env) => !(env.NODE_ENV === 'production' && env.ALLOW_PRIVATE_TARGETS), {
     message: 'must not be true in production',
     path: ['ALLOW_PRIVATE_TARGETS'],
-  });
+  })
+  .refine(
+    (env) =>
+      env.NODE_ENV !== 'production' ||
+      (env.ALERT_SECRET_KEY !== undefined && env.ALERT_SECRET_KEY !== DEV_ALERT_SECRET_KEY),
+    { message: 'must be set to a real key in production', path: ['ALERT_SECRET_KEY'] },
+  )
+  .transform((env) => ({ ...env, ALERT_SECRET_KEY: env.ALERT_SECRET_KEY ?? DEV_ALERT_SECRET_KEY }));
 
 export type Env = z.infer<typeof envSchema>;
 

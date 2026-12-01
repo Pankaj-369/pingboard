@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEV_ALERT_SECRET_KEY } from '../lib/secret-box.js';
 import { parseEnv } from './env.js';
 
 const required = {
@@ -21,6 +22,10 @@ describe('parseEnv', () => {
       SMTP_USER: undefined,
       SMTP_PASS: undefined,
       SMTP_FROM: 'Pingboard <alerts@pingboard.local>',
+      ALERT_SECRET_KEY: DEV_ALERT_SECRET_KEY,
+      ALERT_SECRET_KEY_VERSION: 1,
+      ALERT_SECRET_PREVIOUS_KEYS: undefined,
+      TRUST_PROXY: 0,
     });
   });
 
@@ -82,5 +87,44 @@ describe('parseEnv', () => {
     expect(() =>
       parseEnv({ ...required, NODE_ENV: 'production', ALLOW_PRIVATE_TARGETS: 'true' }),
     ).toThrow(/at ALLOW_PRIVATE_TARGETS/);
+  });
+
+  describe('ALERT_SECRET_KEY', () => {
+    const realKey = Buffer.alloc(32, 7).toString('base64');
+    const production = { ...required, NODE_ENV: 'production' };
+
+    it('accepts a 32-byte base64 key', () => {
+      expect(parseEnv({ ...production, ALERT_SECRET_KEY: realKey }).ALERT_SECRET_KEY).toBe(realKey);
+    });
+
+    it('is required in production', () => {
+      expect(() => parseEnv(production)).toThrow(/at ALERT_SECRET_KEY/);
+    });
+
+    it('refuses the development key in production', () => {
+      expect(() => parseEnv({ ...production, ALERT_SECRET_KEY: DEV_ALERT_SECRET_KEY })).toThrow(
+        /at ALERT_SECRET_KEY/,
+      );
+    });
+
+    it.each([
+      ['too short', Buffer.alloc(16).toString('base64')],
+      ['not base64', 'not a key at all, but 44 characters long....'],
+    ])('refuses a key that is %s', (_label, key) => {
+      expect(() => parseEnv({ ...required, ALERT_SECRET_KEY: key })).toThrow(/32 bytes/);
+    });
+
+    it('validates the previous keys list', () => {
+      expect(() =>
+        parseEnv({ ...required, ALERT_SECRET_PREVIOUS_KEYS: `1:${realKey}, 2:${realKey}` }),
+      ).not.toThrow();
+      expect(() => parseEnv({ ...required, ALERT_SECRET_PREVIOUS_KEYS: realKey })).toThrow(
+        /at ALERT_SECRET_PREVIOUS_KEYS/,
+      );
+    });
+  });
+
+  it('reads TRUST_PROXY as a hop count', () => {
+    expect(parseEnv({ ...required, TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);
   });
 });

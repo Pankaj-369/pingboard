@@ -1,8 +1,10 @@
 import { and, asc, eq, getTableColumns, gt, sql } from 'drizzle-orm';
+import { ORG_QUOTAS } from '../../config/constants.js';
 import type { Database } from '../../db/client.js';
 import { checks, monitors } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import type { OrgEventPublisher } from '../../lib/org-events.js';
+import { assertUnderQuota } from '../../lib/quota.js';
 import { assertSafeUrl, type UrlSafetyOptions } from '../../lib/url-safety.js';
 import type { MonitorScheduler } from '../../worker/scheduler.js';
 import { resolveOpenIncident } from '../incidents/service.js';
@@ -96,10 +98,13 @@ export async function createMonitor(
   input: CreateMonitorInput,
 ): Promise<Monitor> {
   await assertSafeUrl(input.url, urlSafety);
-  const [monitor] = await db
-    .insert(monitors)
-    .values({ ...input, orgId })
-    .returning();
+  const [monitor] = await db.transaction(async (tx) => {
+    await assertUnderQuota(tx, orgId, monitors, ORG_QUOTAS.monitors, 'monitors');
+    return tx
+      .insert(monitors)
+      .values({ ...input, orgId })
+      .returning();
+  });
   await events.publish(orgId, [
     { type: 'monitor.created', monitorId: monitor!.id, monitor: monitor! },
   ]);

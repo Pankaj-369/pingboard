@@ -68,3 +68,10 @@ export const STATUS_PAGE_CACHE_SECONDS = { found: 30, notFound: 10 } as const;
 
 /** Public status page requests allowed per IP per window. Generous for people, not for scripts. */
 export const PUBLIC_RATE_LIMIT = { limit: 60, windowMs: 60 * 1000 };
+
+/**
+ * Most monitors and alert channels one organisation may have. Every monitor costs a
+ * request on its interval, so an unbounded count would let one account turn the worker
+ * into a traffic generator.
+ */
+export const ORG_QUOTAS = { monitors: 50, alertChannels: 10 } as const;

@@ -29,10 +29,10 @@ const notifier = createNotifier({
   from: 'Pingboard <a@b.c>',
   now: () => sentAt,
 });
-// Stored channels hold the secret encrypted; the notifier decrypts it to sign.
+// Stored channels hold the URL and secret encrypted; the notifier decrypts them to send.
 const webhook = (url: string) => ({
   type: 'webhook' as const,
-  config: { url, secret: encryptSecret(secret, testKeyring) },
+  config: { url: encryptSecret(url, testKeyring), secret: encryptSecret(secret, testKeyring) },
 });
 
 describe('webhook channel', () => {
@@ -100,7 +100,7 @@ describe('webhook security', () => {
     const sending = notifier.send(tampered, notification);
 
     await expect(sending).rejects.toThrow(
-      'Could not decrypt the webhook signing secret (check ALERT_SECRET_KEY)',
+      'Could not decrypt the webhook settings (check ALERT_SECRET_KEY)',
     );
     await expect(sending).rejects.not.toThrow('plaintext-not-encrypted');
     expect(server.requests).toHaveLength(before);

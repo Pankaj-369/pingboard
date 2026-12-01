@@ -253,6 +253,7 @@ export const incidents = pgTable(
 // ---------------------------------------------------------------------------
 
 /** Shape of alert_channels.config, depending on the channel type. */
+/** For webhooks, both `url` and `secret` are stored encrypted (lib/secret-box.ts). */
 export type AlertChannelConfig = { url: string; secret: string } | { to: string };
 
 export const alertChannels = pgTable(

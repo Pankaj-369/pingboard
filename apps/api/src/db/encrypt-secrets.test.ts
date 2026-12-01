@@ -20,6 +20,12 @@ async function insertRaw(config: { url: string; secret: string } | { to: string 
   return row!.id;
 }
 
+const urlOf = async (id: string) => {
+  const [row] = await testDb.select().from(alertChannels).where(eq(alertChannels.id, id));
+  const { config } = row!;
+  return 'url' in config ? config.url : null;
+};
+
 const secretOf = async (id: string) => {
   const [row] = await testDb.select().from(alertChannels).where(eq(alertChannels.id, id));
   const { config } = row!;
@@ -36,6 +42,10 @@ describe('encryptWebhookSecrets', () => {
     const stored = await secretOf(webhookId);
     expect(stored).toMatch(/^enc:v1:/);
     expect(decryptSecret(stored!, testKeyring)).toBe('whsec_old');
+    // The URL is a credential too (Slack, Discord): encrypted the same way.
+    const url = await urlOf(webhookId);
+    expect(url).toMatch(/^enc:v1:/);
+    expect(decryptSecret(url!, testKeyring)).toBe('https://hooks.example.com/a');
 
     // Second run: nothing left to do, and the value is unchanged.
     expect(await encryptWebhookSecrets(testDb, testKeyring)).toBe(0);

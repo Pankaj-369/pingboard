@@ -1,6 +1,7 @@
 // What the worker does with one job from the checks queue. Takes plain job data rather
 // than a BullMQ Job, so tests call it directly without a queue.
 import { desc, eq } from 'drizzle-orm';
+import type { Logger } from 'pino';
 import type { Dispatcher } from 'undici';
 import { z } from 'zod';
 import type { Database, Transaction } from '../db/client.js';
@@ -26,6 +27,8 @@ export interface CheckProcessorDeps {
   alerts: AlertEnqueuer;
   /** SSRF-guarded connection pool for the HTTP request (createSafeDispatcher). */
   dispatcher: Dispatcher;
+  /** Gets one line per check outcome. */
+  log: Logger;
 }
 
 export interface IncidentChange {
@@ -40,17 +43,22 @@ export type CheckOutcome =
       status: 'checked';
       monitorId: string;
       result: CheckResult;
+      /** Wall time of the whole check, redirects included (also set for failures). */
+      durationMs: number;
       monitorStatus: MonitorStatus;
       incidentChanges: IncidentChange[];
     }
   | { status: 'skipped'; monitorId: string; reason: SkipReason };
 
 export async function processCheck(
-  { db, events, alerts, dispatcher }: CheckProcessorDeps,
+  { db, events, alerts, dispatcher, log }: CheckProcessorDeps,
   data: CheckJobData,
 ): Promise<CheckOutcome> {
   const { monitorId } = checkJobDataSchema.parse(data);
-  const skipped = (reason: SkipReason): CheckOutcome => ({ status: 'skipped', monitorId, reason });
+  const skipped = (reason: SkipReason): CheckOutcome => {
+    log.info({ monitorId, skipped: reason }, 'Check skipped');
+    return { status: 'skipped', monitorId, reason };
+  };
 
   // A plain read, outside any transaction: the HTTP request can take up to 30 s and we
   // must not hold a row lock (or a pooled connection) while waiting on someone's site.
@@ -71,7 +79,9 @@ export async function processCheck(
   if (monitor.isPaused) return skipped('paused');
 
   const checkedAt = new Date();
+  const startedAt = performance.now();
   const result = await executeCheck(monitor, dispatcher);
+  const durationMs = Math.round(performance.now() - startedAt);
 
   const recorded = await db.transaction((tx) => recordCheck(tx, monitorId, checkedAt, result));
   if ('skipped' in recorded) return skipped(recorded.skipped);
@@ -82,10 +92,27 @@ export async function processCheck(
   await events.publish(recorded.orgId, toOrgEvents(monitorId, recorded, checkedAt, result));
   await alerts.enqueue(recorded.deliveries);
 
+  // One line per check with stable fields, for log search and alerting on our own logs.
+  // Only codes: the URL and the free-text error (which can contain host names) stay out.
+  const { ok, statusCode, responseTimeMs, errorCode } = result;
+  log.info(
+    {
+      monitorId,
+      ok,
+      statusCode,
+      responseTimeMs,
+      errorCode,
+      durationMs,
+      monitorStatus: recorded.monitorStatus,
+    },
+    'Check done',
+  );
+
   return {
     status: 'checked',
     monitorId,
     result,
+    durationMs,
     monitorStatus: recorded.monitorStatus,
     incidentChanges: recorded.incidentChanges,
   };
@@ -133,7 +160,8 @@ async function recordCheck(
 
   const { nextState, events } = evaluateCheck(state, result);
 
-  await tx.insert(checks).values({ monitorId, checkedAt, ...result });
+  const { ok, statusCode, responseTimeMs, error } = result;
+  await tx.insert(checks).values({ monitorId, checkedAt, ok, statusCode, responseTimeMs, error });
   await tx
     .update(monitors)
     .set({ ...nextState, lastCheckedAt: checkedAt })

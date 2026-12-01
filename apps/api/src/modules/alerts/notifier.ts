@@ -7,15 +7,24 @@ import type { Env } from '../../config/env.js';
 import type { AlertChannelConfig } from '../../db/schema.js';
 import { decryptSecret, type SecretKeyring } from '../../lib/secret-box.js';
 import { SIGNATURE_HEADER, signWebhook, TIMESTAMP_HEADER } from '../../lib/webhook-signature.js';
-import { describeCheckError } from '../../worker/check-executor.js';
+import { classifyCheckError } from '../../worker/check-executor.js';
 import { toWebhookPayload, type Notification } from './notification.js';
 
 export const WEBHOOK_TIMEOUT_MS = 10_000;
 const USER_AGENT = 'Pingboard/0.1 (alerts)';
 
-/** A failed delivery. The message is stored as the delivery's last_error, so it never contains the URL. */
+/**
+ * A failed delivery. The message is stored as the delivery's last_error, so it never
+ * contains the URL. `code` is a stable reason for logs and metrics.
+ */
 export class DeliveryError extends Error {
   override name = 'DeliveryError';
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
 }
 
 export interface ChannelTarget {
@@ -58,7 +67,10 @@ export function createNotifier({
       } else if (channel.type === 'email' && 'to' in channel.config) {
         await sendEmail(mailer, from, channel.config.to, notification);
       } else {
-        throw new DeliveryError(`Channel config does not match its type (${channel.type})`);
+        throw new DeliveryError(
+          `Channel config does not match its type (${channel.type})`,
+          'CONFIG_MISMATCH',
+        );
       }
     },
   };
@@ -79,6 +91,7 @@ async function sendWebhook(
   } catch {
     throw new DeliveryError(
       'Could not decrypt the webhook signing secret (check ALERT_SECRET_KEY)',
+      'DECRYPT_FAILED',
     );
   }
   const body = JSON.stringify(toWebhookPayload(notification, sentAt));
@@ -106,7 +119,8 @@ async function sendWebhook(
     // We only need the status; free the connection.
     await response.body?.cancel();
   } catch (error) {
-    throw new DeliveryError(describeCheckError(error, WEBHOOK_TIMEOUT_MS));
+    const { code, message } = classifyCheckError(error, WEBHOOK_TIMEOUT_MS);
+    throw new DeliveryError(message, code);
   } finally {
     clearTimeout(timer);
   }
@@ -114,9 +128,12 @@ async function sendWebhook(
   if (response.status >= 300 && response.status < 400) {
     throw new DeliveryError(
       `Webhook redirected (status ${response.status}); redirects are not followed`,
+      'REDIRECT',
     );
   }
-  if (!response.ok) throw new DeliveryError(`Webhook responded with status ${response.status}`);
+  if (!response.ok) {
+    throw new DeliveryError(`Webhook responded with status ${response.status}`, 'HTTP_STATUS');
+  }
 }
 
 async function sendEmail(
@@ -141,6 +158,7 @@ async function sendEmail(
   } catch (error) {
     throw new DeliveryError(
       `Email failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500),
+      'EMAIL_FAILED',
     );
   }
 }

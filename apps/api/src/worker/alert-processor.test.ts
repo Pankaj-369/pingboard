@@ -4,7 +4,7 @@ import { Worker } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import { pino } from 'pino';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { testDb, testNotifier, testRedis } from '../../test/db.js';
+import { testDb, testLog, testNotifier, testRedis } from '../../test/db.js';
 import {
   createAlertChannel,
   createIncident,
@@ -22,7 +22,7 @@ import { processAlert } from './alert-processor.js';
 import { ALERTS_QUEUE, createAlertsQueue, type AlertJobData } from './queues.js';
 
 let server: TestServer;
-const deps = { db: testDb, notifier: testNotifier };
+const deps = { db: testDb, notifier: testNotifier, log: testLog };
 const firstOfFive = { number: 1, max: 5 };
 
 beforeAll(async () => {

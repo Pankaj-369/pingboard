@@ -26,6 +26,8 @@ export const testScheduler = createMonitorScheduler(testChecksQueue);
 export const testOrgEvents = createOrgEventSubscriber(createRedis(connections.redisUrl));
 /** Publishes to the test Redis, like the real API. */
 export const testEvents = createOrgEventPublisher(testRedis, pino({ level: 'silent' }));
+/** For code that takes a logger; tests that check log lines pass their own. */
+export const testLog = pino({ level: 'silent' });
 /** The app's keyring in tests: the fake development key. */
 export const testKeyring = keyringFromEnv(env);
 /**

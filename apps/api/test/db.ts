@@ -10,7 +10,7 @@ import { env } from '../src/config/env.js';
 import { keyringFromEnv } from '../src/lib/secret-box.js';
 import { createSafeDispatcher } from '../src/lib/url-safety.js';
 import { createNotifier } from '../src/modules/alerts/notifier.js';
-import { createChecksQueue } from '../src/worker/queues.js';
+import { createAlertsQueue, createChecksQueue } from '../src/worker/queues.js';
 import { createMonitorScheduler } from '../src/worker/scheduler.js';
 import { getTestConnections } from './test-env.js';
 
@@ -22,6 +22,8 @@ export const testRedis = createRedis(connections.redisUrl);
 /** The real checks queue, on the test Redis. Shares testRedis's connection. */
 export const testChecksQueue = createChecksQueue(testRedis);
 export const testScheduler = createMonitorScheduler(testChecksQueue);
+/** The real alerts queue on the test Redis; the metrics read its counts. */
+export const testAlertsQueue = createAlertsQueue(testRedis);
 /** Live events for the SSE route, on a Redis connection of its own (subscribe mode). */
 export const testOrgEvents = createOrgEventSubscriber(createRedis(connections.redisUrl));
 /** Publishes to the test Redis, like the real API. */

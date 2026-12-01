@@ -26,6 +26,8 @@ describe('parseEnv', () => {
       ALERT_SECRET_KEY_VERSION: 1,
       ALERT_SECRET_PREVIOUS_KEYS: undefined,
       TRUST_PROXY: 0,
+      METRICS_TOKEN: undefined,
+      WORKER_METRICS_PORT: 9464,
     });
   });
 
@@ -91,7 +93,7 @@ describe('parseEnv', () => {
 
   describe('ALERT_SECRET_KEY', () => {
     const realKey = Buffer.alloc(32, 7).toString('base64');
-    const production = { ...required, NODE_ENV: 'production' };
+    const production = { ...required, NODE_ENV: 'production', METRICS_TOKEN: 'm'.repeat(32) };
 
     it('accepts a 32-byte base64 key', () => {
       expect(parseEnv({ ...production, ALERT_SECRET_KEY: realKey }).ALERT_SECRET_KEY).toBe(realKey);
@@ -126,5 +128,28 @@ describe('parseEnv', () => {
 
   it('reads TRUST_PROXY as a hop count', () => {
     expect(parseEnv({ ...required, TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);
+  });
+
+  describe('METRICS_TOKEN', () => {
+    const production = {
+      ...required,
+      NODE_ENV: 'production',
+      ALERT_SECRET_KEY: Buffer.alloc(32, 7).toString('base64'),
+    };
+
+    it('is optional in development (blank counts as unset)', () => {
+      expect(parseEnv({ ...required, METRICS_TOKEN: '' }).METRICS_TOKEN).toBeUndefined();
+    });
+
+    it('is required in production', () => {
+      expect(() => parseEnv(production)).toThrow(/at METRICS_TOKEN/);
+      expect(parseEnv({ ...production, METRICS_TOKEN: 't'.repeat(24) }).METRICS_TOKEN).toBe(
+        't'.repeat(24),
+      );
+    });
+
+    it('must be long enough to be hard to guess', () => {
+      expect(() => parseEnv({ ...required, METRICS_TOKEN: 'short' })).toThrow(/24 characters/);
+    });
   });
 });

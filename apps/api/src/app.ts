@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import helmet from 'helmet';
 import type { Redis } from 'ioredis';
+import type { Registry } from 'prom-client';
 import {
   API_RATE_LIMIT,
   AUTH_RATE_LIMIT,
@@ -13,6 +14,7 @@ import {
 import { env } from './config/env.js';
 import type { Database } from './db/client.js';
 import type { OrgEventPublisher, OrgEventSubscriber } from './lib/org-events.js';
+import { metricsHandler } from './lib/metrics.js';
 import type { SecretKeyring } from './lib/secret-box.js';
 import type { HostResolver } from './lib/url-safety.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
@@ -44,6 +46,8 @@ export interface AppDeps {
   events: OrgEventPublisher;
   /** Encrypts new webhook signing secrets before they are stored. */
   secrets: SecretKeyring;
+  /** Served at GET /metrics (createApiMetrics). */
+  metrics: Registry;
 }
 
 /** Settings tests may override, e.g. a tiny rate limit to test the 429 path. */
@@ -59,6 +63,8 @@ export interface AppOptions {
   eventsRateLimit?: RateLimitOptions;
   /** Proxy hops to trust for the client IP (TRUST_PROXY). */
   trustProxy?: number;
+  /** Bearer token for GET /metrics (METRICS_TOKEN); undefined = endpoint off (404). */
+  metricsToken?: string;
   /** DNS lookup for the SSRF guard. Tests pass a fake one so they never use real DNS. */
   resolveHost?: HostResolver;
   /** How long a live-events stream may stay open. Tests use a short one. */
@@ -93,6 +99,14 @@ export function buildApp(deps: AppDeps, options: AppOptions = {}): express.Expre
   app.use(cookieParser());
 
   app.use(healthRouter(deps));
+  // Outside /api: for Prometheus, not the browser. Protected by its own token instead.
+  app.get(
+    '/metrics',
+    metricsHandler(
+      deps.metrics,
+      'metricsToken' in options ? options.metricsToken : env.METRICS_TOKEN,
+    ),
+  );
   app.use('/api', createRateLimiter(deps.redis, 'api', options.apiRateLimit ?? API_RATE_LIMIT));
   app.use('/api/auth', authRouter(deps, options.authRateLimit ?? AUTH_RATE_LIMIT));
   app.use('/api/public/status', statusRouter(deps, options.publicRateLimit ?? PUBLIC_RATE_LIMIT));

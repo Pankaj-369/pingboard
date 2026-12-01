@@ -1,3 +1,4 @@
+import { Registry } from 'prom-client';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import {
@@ -20,6 +21,7 @@ const app = buildApp({
   orgEvents: testOrgEvents,
   events: testEvents,
   secrets: testKeyring,
+  metrics: new Registry(),
 });
 
 describe('GET /healthz', () => {

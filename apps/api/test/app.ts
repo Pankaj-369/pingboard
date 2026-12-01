@@ -3,10 +3,13 @@
 import type { Express } from 'express';
 import request, { type Response } from 'supertest';
 import { buildApp, type AppOptions } from '../src/app.js';
+import { createApiMetrics } from '../src/lib/metrics.js';
 import { REFRESH_COOKIE_NAME } from '../src/config/constants.js';
 import type { HostResolver } from '../src/lib/url-safety.js';
 import { signAccessToken } from '../src/modules/auth/access-token.js';
 import {
+  testAlertsQueue,
+  testChecksQueue,
   testDb,
   testEvents,
   testKeyring,
@@ -45,6 +48,7 @@ export function buildTestApp(options: AppOptions = {}): Express {
       orgEvents: testOrgEvents,
       events: testEvents,
       secrets: testKeyring,
+      metrics: createApiMetrics({ db: testDb, queues: [testChecksQueue, testAlertsQueue] }),
     },
     {
       authRateLimit: TEST_AUTH_RATE_LIMIT,

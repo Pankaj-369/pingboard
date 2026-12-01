@@ -1,0 +1,51 @@
+# The front door: the only container with published ports (80, 443).
+#   - HTTPS for SITE_ADDRESS (a certificate from Let's Encrypt, renewed automatically)
+#   - /api/*      -> the API container
+#   - everything else -> the web container (static app, SPA fallback lives there)
+#   - /metrics    -> 404; metrics are for Prometheus on the internal network only
+#
+# SITE_ADDRESS comes from .env.production, e.g. pingboard.duckdns.org. With "localhost"
+# (the smoke test), Caddy uses its own local certificate authority instead.
+
+{$SITE_ADDRESS} {
+	# Browsers remember to use HTTPS only, for a year. Applies to API responses too.
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	header -Server
+
+	# The API's /metrics isn't under /api, so it can't be reached anyway; the worker's port
+	# 9464 isn't even on a network this container joins. Say no explicitly regardless,
+	# instead of letting the SPA fallback answer 200 with index.html.
+	handle /metrics* {
+		respond 404
+	}
+
+	handle /api/* {
+		# Adds X-Forwarded-For with the real client IP (the API trusts one proxy hop:
+		# TRUST_PROXY=1). A client's own X-Forwarded-For header is discarded, because
+		# Caddy only trusts forwarded headers from proxies listed in trusted_proxies (none).
+		reverse_proxy api:3000 {
+			# Server-Sent Events (/api/orgs/:id/events): write every event to the client as
+			# soon as it arrives instead of buffering. Caddy already flushes responses of type
+			# text/event-stream immediately; -1 makes it explicit for the whole API.
+			flush_interval -1
+		}
+		# No `encode` here on purpose: compressing an event stream would buffer it until a
+		# compression block fills up. API responses are small JSON anyway.
+	}
+
+	handle {
+		# Security headers for the web app. The API sets its own (helmet, CSP default-src
+		# 'none'), so these are not applied to /api.
+		header {
+			# The Vite build loads only its own hashed files: no inline or third-party
+			# scripts. Inline style attributes are allowed (charts and the status bars set
+			# positions with them); they can't run code.
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "strict-origin-when-cross-origin"
+			Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		}
+		reverse_proxy web:8080
+	}
+}

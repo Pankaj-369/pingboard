@@ -1,0 +1,184 @@
+# Production stack for one VM (see docs/DEPLOY.md). Always run it with the env file:
+#
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+#
+# `up` runs the one-shot `migrate` service first; api and worker only start after it
+# exited successfully. Only Caddy publishes ports. Postgres, Redis, the API's /metrics
+# and the worker's metrics port 9464 are reachable only on internal Docker networks.
+name: pingboard
+
+# Settings shared by the api, worker and migrate containers (one image, three commands).
+x-app: &app
+  image: pingboard-api:latest
+  build:
+    context: .
+    dockerfile: apps/api/Dockerfile
+  restart: unless-stopped
+  # A tiny init process as PID 1: forwards SIGTERM to Node and reaps zombie processes.
+  init: true
+  environment:
+    PORT: 3000
+    LOG_LEVEL: ${LOG_LEVEL:-info}
+    # Built from POSTGRES_PASSWORD unless set explicitly (e.g. a managed database).
+    DATABASE_URL: ${DATABASE_URL:-postgres://pingboard:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/pingboard}
+    REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+    JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET must be set}
+    ALERT_SECRET_KEY: ${ALERT_SECRET_KEY:?ALERT_SECRET_KEY must be set}
+    ALERT_SECRET_KEY_VERSION: ${ALERT_SECRET_KEY_VERSION:-1}
+    ALERT_SECRET_PREVIOUS_KEYS: ${ALERT_SECRET_PREVIOUS_KEYS:-}
+    METRICS_TOKEN: ${METRICS_TOKEN:?METRICS_TOKEN must be set}
+    TRUST_PROXY: ${TRUST_PROXY:-1}
+    ALLOW_PRIVATE_TARGETS: ${ALLOW_PRIVATE_TARGETS:-false}
+    SMTP_HOST: ${SMTP_HOST:-}
+    SMTP_PORT: ${SMTP_PORT:-587}
+    SMTP_SECURE: ${SMTP_SECURE:-false}
+    SMTP_USER: ${SMTP_USER:-}
+    SMTP_PASS: ${SMTP_PASS:-}
+    SMTP_FROM: ${SMTP_FROM:-Pingboard <alerts@pingboard.local>}
+  logging: &logging
+    driver: json-file
+    # Rotate container logs so they can't fill the disk.
+    options: { max-size: 10m, max-file: '5' }
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - '${HTTP_PORT:-80}:80'
+      - '${HTTPS_PORT:-443}:443'
+      - '${HTTPS_PORT:-443}:443/udp' # HTTP/3
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?SITE_ADDRESS must be set}
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and their keys: keep them, or Let's Encrypt rate limits bite on rebuilds.
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+    depends_on:
+      api: { condition: service_healthy }
+      web: { condition: service_healthy }
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:2019/config/']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+  web:
+    image: pingboard-web:latest
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    networks: [edge]
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+  # One-shot: applies migrations (and encrypts webhook settings), then exits. api and
+  # worker wait for it to finish successfully, so new code never runs on an old schema,
+  # and a failed migration leaves the previous api/worker running.
+  migrate:
+    <<: *app
+    command: ['node', 'dist/db/migrate.js']
+    restart: 'no'
+    networks: [backend]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    command: ['node', 'dist/server.js']
+    # edge: Caddy reaches it. backend: Postgres and Redis. egress: DNS lookups (SSRF guard),
+    # test notifications.
+    networks: [edge, backend, egress]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/readyz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  worker:
+    <<: *app
+    command: ['node', 'dist/worker.js']
+    # Not on `edge`: Caddy can't even resolve its name, so port 9464 is unreachable from
+    # outside. egress: it has to reach the monitored sites and webhook receivers.
+    networks: [backend, egress]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    # Alive = its metrics server answers (401 without the token is fine).
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:9464/metrics').then(() => process.exit(0), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    # Longer than the worker's own 35 s shutdown limit, so in-flight checks can finish.
+    stop_grace_period: 40s
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pingboard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: pingboard
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    # No `ports:`: only containers on the backend network can connect.
+    networks: [backend]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U pingboard -d pingboard']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    # Append-only file: queued jobs and schedulers survive a restart. fsync every second
+    # (the default) loses at most a second of queue writes in a crash.
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - redis-data:/data
+    networks: [backend]
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+networks:
+  # Caddy, web, api.
+  edge:
+  # api, worker, migrate, Postgres, Redis. internal: no route to the internet at all.
+  backend:
+    internal: true
+  # Outbound internet for api and worker only.
+  egress:
+
+volumes:
+  postgres-data:
+  redis-data:
+  caddy-data:
+  caddy-config:

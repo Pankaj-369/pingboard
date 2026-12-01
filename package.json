@@ -15,6 +15,7 @@
     "dev": "concurrently --names api,worker,web --prefix-colors blue,yellow,magenta \"npm run dev -w apps/api\" \"npm run dev:worker -w apps/api\" \"npm run dev -w apps/web\"",
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
+    "test:coverage": "npm run test:coverage --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -26,6 +27,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.20.7",
+    "@vitest/coverage-v8": "^5.1.2",
     "concurrently": "^10.0.7",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",

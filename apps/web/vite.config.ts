@@ -17,5 +17,13 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/main.tsx'],
+      reporter: ['text-summary', 'json-summary'],
+      // About 2 points below the numbers when this was added (94.6 / 80.6 / 93.4 / 96.0).
+      thresholds: { statements: 92, branches: 78, functions: 91, lines: 94 },
+    },
   },
 });
